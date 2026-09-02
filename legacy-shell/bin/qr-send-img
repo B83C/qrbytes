@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+BINDIR="$(dirname "$(readlink -f "$0")")"
+ZSTD="$BINDIR/zstd"
+QR="$BINDIR/qrencode"
+
+command -v "$ZSTD" >/dev/null 2>&1 || ZSTD="zstd"
+command -v "$QR"    >/dev/null 2>&1 || QR="qrencode"
+
+if [ $# -gt 0 ]; then
+  TEXT="$*"
+else
+  if command -v wl-paste >/dev/null 2>&1; then
+    TEXT="$(wl-paste 2>/dev/null)"
+  elif command -v xclip >/dev/null 2>&1; then
+    TEXT="$(xclip -o -selection clipboard 2>/dev/null)"
+  else
+    echo "no clipboard tool found" >&2
+    exit 1
+  fi
+fi
+
+if [ -z "$TEXT" ]; then
+  echo "clipboard is empty" >&2
+  exit 1
+fi
+
+COMPRESSED="$(echo -n "$TEXT" | "$ZSTD" -c | base64 -w 0)"
+OUT="${1:-/tmp/qr-clip.png}"
+"$QR" -s 10 -o "$OUT" "$COMPRESSED"
+echo "saved to $OUT"

@@ -1,0 +1,104 @@
+#!/usr/bin/env bash
+# qr-send — stream text as an infinitely cycling sequence of QR frames (TUI).
+#
+# Input (first match wins):
+#   qr-send --file PATH   read PATH
+#   qr-send -             read stdin
+#   qr-send "some text"   use args
+#   (stdin piped)         read stdin
+#   (else)                read wl-paste clipboard
+#
+# Wire format (one QR per frame, no newlines inside a frame):
+#   header : QH|<id>|<total>|<origlen>|<b64len>
+#   chunk  : QD|<id>|<seq>|<total>|<b64data>
+# <id> = first 8 hex of sha1(b64) — lets the receiver tell one send from the next.
+# One header frame is emitted at the top of every cycle.
+#
+# Keys: q quit · space pause · +/- speed · r restart cycle
+set -euo pipefail
+
+BINDIR="$(dirname "$(readlink -f "$0")")"
+ZSTD="$BINDIR/zstd"; command -v "$ZSTD" >/dev/null 2>&1 || ZSTD="zstd"
+QR="$BINDIR/qrencode"; command -v "$QR" >/dev/null 2>&1 || QR="qrencode"
+
+CHUNK="${QR_CHUNK:-800}"        # base64 chars per frame (keep QR scannable on screen)
+DELAY="${QR_DELAY:-1.2}"        # seconds per chunk frame
+HDR_DELAY="${QR_HDR_DELAY:-1.0}"
+ECLEVEL="${QR_ECLEVEL:-M}"      # qrencode error-correction level
+
+# --- gather input ------------------------------------------------------------
+# slurp() preserves trailing newlines that $(...) would strip
+slurp() { local s; s="$(cat "$@"; printf x)"; printf '%s' "${s%x}"; }
+
+SRC=""
+if [ $# -gt 0 ]; then
+  case "$1" in
+    --file) SRC="$(slurp -- "$2")" ;;
+    -)      SRC="$(slurp)" ;;
+    *)      SRC="$*" ;;
+  esac
+elif [ ! -t 0 ]; then
+  SRC="$(slurp)"
+elif command -v wl-paste >/dev/null 2>&1; then
+  SRC="$(wl-paste 2>/dev/null || true)"
+fi
+[ -z "$SRC" ] && { echo "qr-send: no input (stdin / clipboard / arg all empty)" >&2; exit 1; }
+
+ENC="$(printf '%s' "$SRC" | "$ZSTD" -c | base64 -w0)"
+B64LEN="${#ENC}"
+ORIGLEN="$(printf '%s' "$SRC" | wc -c)"
+TOTAL=$(( (B64LEN + CHUNK - 1) / CHUNK ))
+[ "$TOTAL" -lt 1 ] && TOTAL=1
+ID="$(printf '%s' "$ENC" | sha1sum | cut -c1-8)"
+HEADER="QH|${ID}|${TOTAL}|${ORIGLEN}|${B64LEN}"
+
+# --- terminal setup ---------------------------------------------------------
+if [ -t 0 ]; then
+  STTY_SAVED="$(stty -g)"
+  stty -echo
+  trap 'stty "$STTY_SAVED"; printf "\033[?25h\033c"' EXIT
+else
+  trap 'printf "\033[?25h\033c"' EXIT
+fi
+printf '\033[?25l'
+
+paused=0
+cyc=0
+
+draw() {  # $1 label  $2 payload
+  printf '\033[H\033[2J\033[3J'
+  printf 'qr-clip  id=%s  %s  cycle=%d  delay=%ss%s\n' \
+    "$ID" "$1" "$cyc" "$DELAY" "$( [ "$paused" = 1 ] && printf '  [PAUSED]' )"
+  printf '%d chunks · %d bytes · [q]uit [space]pause [+/-]speed [r]estart\n\n' \
+    "$TOTAL" "$ORIGLEN"
+  "$QR" -t ANSIUTF8 -l "$ECLEVEL" -m 2 "$2"
+}
+
+wait_key() {  # $1 timeout seconds; handles keys, returns after timeout
+  local k
+  if IFS= read -rsn1 -t "$1" k 2>/dev/null; then
+    case "$k" in
+      q|Q)  exit 0 ;;
+      ' ')  paused=$(( 1 - paused )) ;;
+      +|=)  command -v awk >/dev/null && DELAY="$(awk "BEGIN{d=$DELAY-0.2; printf \"%.1f\", (d<0.2)?0.2:d}")" ;;
+      -|_)  command -v awk >/dev/null && DELAY="$(awk "BEGIN{printf \"%.1f\", $DELAY+0.2}")" ;;
+      r|R)  idx=0; cyc=0 ;;
+    esac
+  fi
+}
+
+idx=0
+while true; do
+  draw "header" "$HEADER"
+  wait_key "$HDR_DELAY"
+  while [ "$idx" -lt "$TOTAL" ]; do
+    if [ "$paused" = 1 ]; then wait_key 0.2; continue; fi
+    off=$(( idx * CHUNK ))
+    draw "frame $((idx + 1))/$TOTAL" "QD|${ID}|${idx}|${TOTAL}|${ENC:off:CHUNK}"
+    wait_key "$DELAY"
+    [ "$paused" = 1 ] && continue
+    idx=$(( idx + 1 ))
+  done
+  idx=0
+  cyc=$(( cyc + 1 ))
+done

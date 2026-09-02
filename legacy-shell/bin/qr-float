@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# qr-float — helix `:pipe-to qr-float` entry point.
+# Reads the piped buffer on stdin, then runs the cycling qr-send TUI in a
+# zellij floating pane (falls back to the current terminal outside zellij).
+set -euo pipefail
+
+BINDIR="$(dirname "$(readlink -f "$0")")"
+QRSEND="$BINDIR/qr-send"
+[ -x "$QRSEND" ] || QRSEND="qr-send"   # fall back to PATH
+
+DATA="$(mktemp /tmp/qr-clip-data.XXXXXX)"
+cat > "$DATA"
+if [ ! -s "$DATA" ]; then
+  rm -f "$DATA"
+  command -v notify-send >/dev/null 2>&1 && notify-send "qr-clip" "nothing piped in" || true
+  exit 0
+fi
+
+# self-contained launcher so there is no shell-quoting to get wrong in `zellij run`
+RUN="$(mktemp /tmp/qr-clip-run.XXXXXX)"
+cat > "$RUN" <<EOF
+#!/usr/bin/env bash
+trap 'rm -f "$DATA" "$RUN"' EXIT
+if ! "$QRSEND" --file "$DATA"; then
+  rc=\$?
+  printf '\n\nqr-send exited with %s\n' "\$rc"
+  read -rsn1 -p 'press any key to close '
+fi
+EOF
+chmod +x "$RUN"
+
+if [ -n "${ZELLIJ:-}" ] && command -v zellij >/dev/null 2>&1; then
+  # no --close-on-exit: the launcher above handles closing / holding on error
+  zellij run --floating --width 70% --height 90% --x 15% --y 5% --name qr-send -- "$RUN"
+else
+  exec "$RUN"
+fi
