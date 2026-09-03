@@ -1,3 +1,5 @@
 # local `make` output — the per-arch dist/*.{amd64,arm64} ARE committed
 /dist/qr-send
 /dist/qr-recv
+/build/
+/qr-clip.tar.gz

@@ -17,8 +17,15 @@ Two static Go binaries, one per side. The receiver needs `grim` and `wl-copy`
 Then add the keybinds it prints (helix `space-q`, niri `Mod+Period`).
 
 Static amd64/arm64 binaries ship in `dist/`, so a plain `git clone` installs
-with no toolchain and no internet — ideal for the offline sender machine. If a
-prebuilt for your arch is missing and `go` is present, it builds from source.
+with no toolchain and no internet. If a prebuilt for your arch is missing and
+`go` is present, it builds from source.
+
+**Offline sender machine** — no git, no go: `make archive` here produces
+`qr-clip.tar.gz` (~7 MB, binaries + installer only). On the target:
+
+```bash
+tar xzf qr-clip.tar.gz && cd qr-clip && ./install.sh sender
+```
 
 ## How it works
 
