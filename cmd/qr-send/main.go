@@ -17,12 +17,14 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
+	"qr-clip/internal/archive"
 	"qr-clip/internal/input"
 	"qr-clip/internal/payload"
 	"qr-clip/internal/qrterm"
@@ -34,33 +36,56 @@ func main() {
 	maxPer := flag.Int("per", 0, "cap QR codes per screen (0 = as many as the terminal fits)")
 	fixedCols := flag.Int("cols", 0, "force QR codes per row (0 = auto)")
 	file := flag.String("file", "", "read the payload from this file")
+	dir := flag.String("dir", "", "send this directory (tarred; receiver extracts it)")
 	delay := flag.Duration("delay", 1200*time.Millisecond, "time each screen of QR codes is shown")
 	minDelay := flag.Duration("min-delay", 150*time.Millisecond, "floor for the +/- speed keys")
 	step := flag.Duration("step", 150*time.Millisecond, "+/- key increment")
 	chunk := flag.Int("chunk", wire.DefaultChunkSize, "compressed bytes per QR (smaller = smaller QR, more frames)")
+	relaunchMode := flag.Int("_mode", 0, "") // internal: payload mode for -float relaunch
 	flag.Parse()
 
-	args := flag.Args()
-	if *file != "" {
-		args = []string{"--file", *file}
-	}
-	raw, src, err := input.Resolve(args)
-	if err != nil {
-		die(err)
+	var raw []byte
+	var src string
+	mode := *relaunchMode
+	if *dir != "" {
+		tarball, err := archive.Pack(*dir)
+		if err != nil {
+			die(err)
+		}
+		raw, src, mode = tarball, "dir "+*dir, wire.ModeArchive
+	} else {
+		args := flag.Args()
+		if *file != "" {
+			args = []string{"--file", *file}
+		}
+		var err error
+		raw, src, err = input.Resolve(args)
+		if err != nil {
+			die(err)
+		}
 	}
 	if len(raw) == 0 {
 		die(fmt.Errorf("input from %s is empty", src))
 	}
 
 	if *float {
-		if err := relaunchFloating(raw); err != nil {
+		// forward the display flags to the relaunched process
+		fwd := []string{
+			"-delay", delay.String(),
+			"-min-delay", minDelay.String(),
+			"-step", step.String(),
+			"-chunk", strconv.Itoa(*chunk),
+			"-per", strconv.Itoa(*maxPer),
+			"-cols", strconv.Itoa(*fixedCols),
+		}
+		if err := relaunchFloating(raw, mode, fwd); err != nil {
 			die(err)
 		}
 		return
 	}
 
 	comp := payload.Compress(raw)
-	st := wire.NewStream(comp, *chunk)
+	st := wire.NewStream(comp, *chunk, mode)
 	total := st.NumChunks()
 
 	data := make([]string, total)
@@ -95,7 +120,7 @@ func die(err error) {
 
 // relaunchFloating writes raw to a temp file and runs `qr-send -file` in a
 // zellij floating pane, so helix can fire-and-forget via `:pipe-to`.
-func relaunchFloating(raw []byte) error {
+func relaunchFloating(raw []byte, mode int, fwd []string) error {
 	if os.Getenv("ZELLIJ") == "" {
 		return fmt.Errorf("-float needs to run inside zellij")
 	}
@@ -107,7 +132,7 @@ func relaunchFloating(raw []byte) error {
 	if err != nil {
 		self = "qr-send"
 	}
-	f, err := os.CreateTemp("", "qr-clip-*.txt")
+	f, err := os.CreateTemp("", "qr-clip-*.bin")
 	if err != nil {
 		return err
 	}
@@ -116,8 +141,12 @@ func relaunchFloating(raw []byte) error {
 	}
 	f.Close()
 
-	sh := fmt.Sprintf(`%q -file %q; rc=$?; rm -f %q; [ $rc -eq 0 ] || { echo; echo "qr-send exited $rc"; read -r _; }`,
-		self, f.Name(), f.Name())
+	quoted := make([]string, len(fwd))
+	for i, a := range fwd {
+		quoted[i] = fmt.Sprintf("%q", a)
+	}
+	sh := fmt.Sprintf(`%q -file %q -_mode %d %s; rc=$?; rm -f %q; [ $rc -eq 0 ] || { echo; echo "qr-send exited $rc"; read -r _; }`,
+		self, f.Name(), mode, strings.Join(quoted, " "), f.Name())
 	cmd := exec.Command(zj, "run", "--floating",
 		"--width", "70%", "--height", "90%", "--x", "15%", "--y", "5%",
 		"--name", "qr-send", "--close-on-exit", "--", "sh", "-c", sh)

@@ -5,10 +5,13 @@ import (
 	"crypto/rand"
 	"image"
 	"image/color"
+	"os"
+	"path/filepath"
 	"testing"
 
 	qrgen "github.com/skip2/go-qrcode"
 
+	"qr-clip/internal/archive"
 	"qr-clip/internal/collector"
 	"qr-clip/internal/payload"
 	"qr-clip/internal/qrterm"
@@ -43,7 +46,7 @@ func onScreen(frame image.Image, w, h, ox, oy int) image.Image {
 }
 
 func buildFrames(raw []byte) (uint32, int, []string) {
-	s := wire.NewStream(payload.Compress(raw), 0)
+	s := wire.NewStream(payload.Compress(raw), 0, 0)
 	total := s.NumChunks()
 	texts := []string{s.Header(len(raw), 0)}
 	for seq := 0; seq < total; seq++ {
@@ -174,5 +177,68 @@ func TestScreenPipelineTrailingNewlineAndUnicode(t *testing.T) {
 	}
 	if !bytes.Equal(out, raw) {
 		t.Fatalf("mismatch:\n%q\n%q", raw, out)
+	}
+}
+
+func TestFolderPipeline(t *testing.T) {
+	// build a small tree
+	srcDir := t.TempDir()
+	files := map[string]string{
+		"main.go":        "package main\nfunc main() {}\n",
+		"pkg/util.go":    "package pkg\n// " + string(make([]byte, 400)),
+		"README.md":      "# proj 日本語 🎌\n",
+		"pkg/data/x.txt": "hello world\n",
+	}
+	for name, body := range files {
+		p := filepath.Join(srcDir, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	tarball, err := archive.Pack(srcDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := wire.NewStream(payload.Compress(tarball), 0, wire.ModeArchive)
+	total := s.NumChunks()
+	t.Logf("%d files -> %d B tar -> %d chunks", len(files), len(tarball), total)
+
+	c := collector.New()
+	texts := []string{s.Header(len(tarball), 0)}
+	for seq := 0; seq < total; seq++ {
+		texts = append(texts, s.Data(seq))
+	}
+	for _, txt := range texts {
+		scr := onScreen(renderFrame(t, txt, 500), 1600, 1000, 30, 30)
+		for _, got := range qrterm.DecodeAll(scr, false) {
+			f, _ := wire.Decode(got)
+			c.Offer(f)
+		}
+	}
+	if !c.Complete() || c.Mode != wire.ModeArchive {
+		t.Fatalf("incomplete=%v mode=%d missing=%v", !c.Complete(), c.Mode, c.Missing())
+	}
+	data, err := c.Payload()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dst := t.TempDir()
+	n, err := archive.Unpack(data, dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != len(files) {
+		t.Fatalf("extracted %d files, want %d", n, len(files))
+	}
+	base := filepath.Base(srcDir)
+	for name, body := range files {
+		got, err := os.ReadFile(filepath.Join(dst, base, name))
+		if err != nil || string(got) != body {
+			t.Fatalf("%s: err=%v match=%v", name, err, err == nil && string(got) == body)
+		}
 	}
 }

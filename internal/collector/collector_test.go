@@ -11,7 +11,7 @@ import (
 
 func frames(t *testing.T, raw []byte) (uint32, int, []wire.Frame) {
 	t.Helper()
-	s := wire.NewStream(payload.Compress(raw), 0)
+	s := wire.NewStream(payload.Compress(raw), 0, 0)
 	total := s.NumChunks()
 	var fs []wire.Frame
 	hf, _ := wire.Decode(s.Header(len(raw), 0))
@@ -45,7 +45,7 @@ func TestHappyPath(t *testing.T) {
 }
 
 func TestSenderCycleFromHeader(t *testing.T) {
-	s := wire.NewStream(payload.Compress(make([]byte, 3000)), 0)
+	s := wire.NewStream(payload.Compress(make([]byte, 3000)), 0, 0)
 	c := New()
 	for cyc := 0; cyc <= 5; cyc++ {
 		f, _ := wire.Decode(s.Header(3000, cyc))

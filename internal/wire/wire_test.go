@@ -11,7 +11,7 @@ func TestRoundTrip(t *testing.T) {
 		for _, n := range []int{0, 1, cs - 1, cs, cs + 1, 5000, 20000} {
 			comp := make([]byte, n)
 			rand.Read(comp)
-			s := NewStream(comp, cs)
+			s := NewStream(comp, cs, 0)
 			total := s.NumChunks()
 
 			hf, err := Decode(s.Header(n*2, 0))
@@ -48,7 +48,7 @@ func TestRoundTrip(t *testing.T) {
 func TestUniformFrameSize(t *testing.T) {
 	comp := make([]byte, 4000)
 	rand.Read(comp)
-	s := NewStream(comp, 200)
+	s := NewStream(comp, 200, 0)
 	want := len(s.Data(0))
 	if got := len(s.Header(1234, 0)); got != want {
 		t.Fatalf("header text len %d, data text len %d — must match to avoid zoom", got, want)

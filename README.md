@@ -123,22 +123,34 @@ Keys: `q`/`esc` quit · `space` pause · `+`/`-` speed · `r` restart cycle
 | flag | default | |
 |------|---------|--|
 | `-file PATH` | | read the payload from a file |
+| `-dir PATH` | | send a whole directory (tar; the receiver extracts it) |
 | `-chunk N` | 128 | compressed bytes per QR — smaller = smaller QR, more frames |
 | `-delay D` | 1.2s | time each screen is shown |
 | `-min-delay` / `-step` | 150ms | bounds for the `+`/`-` keys |
 | `-per N` / `-cols N` | auto | cap codes per screen / force column count |
-| `-float` | | relaunch in a zellij floating pane (helix uses this) |
+| `-float` | | relaunch in a zellij floating pane (helix uses this; forwards the other flags) |
 
 Bigger window / smaller font ⇒ more codes per screen ⇒ fewer cycles.
+
+### Sending a folder
+
+```bash
+qr-send -dir ./myproject           # tars + zstd-compresses, streams as QR
+```
+
+The receiver detects it and extracts under `-out` (default the current dir), so
+`./myproject/` reappears there. A folder is a lot of frames — expect minutes
+per MB. `zstd` handles source trees well; skip `node_modules`/`.git` yourself.
 
 ## Receiver
 
 Flags (each also an env var): `-noqr`/`QR_NOQR`, `-timeout`/`QR_TIMEOUT`,
 `-give-up`/`QR_GIVEUP`, `-cycles`/`QR_MAX_CYCLES`, `-interval`/`QR_INTERVAL`
 (grab pacing; decode overlaps it), `-output`/`QR_OUTPUT` (comma-separated
-monitor names, default all), `-quiet`/`QR_QUIET` (no notifications — they can
-overlay a QR when both ends share one screen). Durations take `8s`, `500ms`, or
-a bare number of seconds.
+monitor names, default all), `-out DIR` (where a `-dir` stream extracts,
+default `.`), `-quiet`/`QR_QUIET` (no notifications — they can overlay a QR
+when both ends share one screen). Durations take `8s`, `500ms`, or a bare
+number of seconds.
 
 ## Self-test
 

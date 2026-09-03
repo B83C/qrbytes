@@ -100,7 +100,7 @@ func TestRenderGridRasterRoundTrip(t *testing.T) {
 	for i := range comp {
 		comp[i] = byte(i*7 + 3)
 	}
-	s := wire.NewStream(comp, 0)
+	s := wire.NewStream(comp, 0, 0)
 	total := s.NumChunks()
 
 	texts := []string{s.Header(6000, 0)}
@@ -131,7 +131,7 @@ func TestRenderGridSingleCellScans(t *testing.T) {
 	for i := range comp {
 		comp[i] = byte(i)
 	}
-	txt := wire.NewStream(comp, 0).Data(0)
+	txt := wire.NewStream(comp, 0, 0).Data(0)
 	ansi, err := Render(txt)
 	if err != nil {
 		t.Fatal(err)

@@ -34,6 +34,12 @@ const (
 
 var b64 = base64.StdEncoding
 
+// Payload modes.
+const (
+	ModeText    = 0 // decompressed bytes go to the clipboard
+	ModeArchive = 1 // decompressed bytes are a tar stream to extract
+)
+
 // Header describes a stream. CompLen is all the receiver needs to trim the
 // zero-padding off the last chunk after reassembly.
 type Header struct {
@@ -42,6 +48,7 @@ type Header struct {
 	OrigLen     int // uncompressed length
 	CompLen     int // compressed length
 	Cycle       int // sender's loop counter — increments each full pass
+	Mode        int // ModeText | ModeArchive
 }
 
 // Data is one chunk of the compressed payload (all chunks equal length; the
@@ -59,16 +66,17 @@ func StreamID(compressed []byte) uint32 { return crc32.ChecksumIEEE(compressed) 
 // Stream encodes one compressed payload into frames of a chosen chunk size.
 type Stream struct {
 	ID        uint32
+	Mode      int
 	comp      []byte
 	chunkSize int
 }
 
 // NewStream prepares comp for framing. chunkSize <= 0 uses DefaultChunkSize.
-func NewStream(comp []byte, chunkSize int) Stream {
+func NewStream(comp []byte, chunkSize, mode int) Stream {
 	if chunkSize <= 0 {
 		chunkSize = DefaultChunkSize
 	}
-	return Stream{ID: StreamID(comp), comp: comp, chunkSize: chunkSize}
+	return Stream{ID: StreamID(comp), Mode: mode, comp: comp, chunkSize: chunkSize}
 }
 
 // NumChunks is how many data frames the stream needs.
@@ -81,7 +89,7 @@ func (s Stream) NumChunks() int {
 
 func (s Stream) frameLen() int { return dataHdr + s.chunkSize }
 
-const headerFixed = 21 // kind + 5 uint32
+const headerFixed = 25 // kind + 6 uint32
 
 // Header renders the header frame for the given cycle as base64 QR text.
 func (s Stream) Header(origLen, cycle int) string {
@@ -96,6 +104,7 @@ func (s Stream) Header(origLen, cycle int) string {
 	binary.BigEndian.PutUint32(buf[9:], uint32(origLen))
 	binary.BigEndian.PutUint32(buf[13:], uint32(len(s.comp)))
 	binary.BigEndian.PutUint32(buf[17:], uint32(cycle))
+	binary.BigEndian.PutUint32(buf[21:], uint32(s.Mode))
 	return b64.EncodeToString(buf)
 }
 
@@ -143,6 +152,7 @@ func Decode(text string) (Frame, error) {
 			OrigLen:     int(binary.BigEndian.Uint32(raw[9:])),
 			CompLen:     int(binary.BigEndian.Uint32(raw[13:])),
 			Cycle:       int(binary.BigEndian.Uint32(raw[17:])),
+			Mode:        int(binary.BigEndian.Uint32(raw[21:])),
 		}}, nil
 	case kindData:
 		return Frame{D: &Data{

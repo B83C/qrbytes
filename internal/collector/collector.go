@@ -14,6 +14,7 @@ type Collector struct {
 	Total    int
 	OrigLen  int
 	CompLen  int
+	Mode     int // wire.ModeText | wire.ModeArchive (from the header)
 
 	// SenderCycle is the highest loop counter the sender has reported in a
 	// header frame — the reliable "the sender has looped N times" signal
@@ -55,6 +56,7 @@ func (c *Collector) Offer(f wire.Frame) bool {
 			c.haveHeader = true
 			c.OrigLen = h.OrigLen
 			c.CompLen = h.CompLen
+			c.Mode = h.Mode
 		}
 		return false
 

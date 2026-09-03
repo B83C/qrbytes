@@ -21,10 +21,12 @@ import (
 	"image"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
 
+	"qr-clip/internal/archive"
 	"qr-clip/internal/collector"
 	"qr-clip/internal/qrterm"
 	"qr-clip/internal/screencap"
@@ -39,6 +41,7 @@ type opts struct {
 	give     time.Duration
 	cycles   int
 	outputs  []string
+	outDir   string // where to extract a -dir stream
 }
 
 func main() {
@@ -50,6 +53,7 @@ func main() {
 	flag.DurationVar(&o.give, "give-up", envDur("QR_GIVEUP", 20*time.Second), "fail if no new chunk arrives for this long")
 	flag.IntVar(&o.cycles, "cycles", envInt("QR_MAX_CYCLES", 4), "fail once the sender has looped this many times with chunks still missing")
 	flag.StringVar(&outCSV, "output", os.Getenv("QR_OUTPUT"), "comma-separated monitor names to grab (default: all)")
+	flag.StringVar(&o.outDir, "out", ".", "directory to extract into when the sender used -dir")
 	flag.BoolVar(&quietNotify, "quiet", os.Getenv("QR_QUIET") != "", "no desktop notifications (they can overlay a QR on a shared screen)")
 	flag.Parse()
 	if outCSV != "" {
@@ -162,7 +166,7 @@ func run(ctx context.Context, o opts) error {
 		}
 
 		if c.Complete() {
-			return finish(c)
+			return finish(c, o.outDir)
 		}
 
 		if got > 0 {
@@ -192,11 +196,23 @@ func hdrTag(c *collector.Collector) string {
 	return " (awaiting header)"
 }
 
-func finish(c *collector.Collector) error {
+func finish(c *collector.Collector, outDir string) error {
 	data, err := c.Payload()
 	if err != nil {
 		return fmt.Errorf("reassembly failed: %w", err)
 	}
+
+	if c.Mode == wire.ModeArchive {
+		n, err := archive.Unpack(data, outDir)
+		if err != nil {
+			return fmt.Errorf("extract failed: %w", err)
+		}
+		abs, _ := filepath.Abs(outDir)
+		logf("done — extracted %d files to %s", n, abs)
+		notify(fmt.Sprintf("done — %d files extracted to %s", n, abs), "folder", 5000)
+		return nil
+	}
+
 	if err := sys.Copy(data); err != nil {
 		return fmt.Errorf("clipboard write failed: %w", err)
 	}
