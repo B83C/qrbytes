@@ -26,7 +26,8 @@ func runGUI(m model) error {
 	defer win.Close()
 
 	W, H := win.Size()
-	aw, ah := W-8, H-26 // leave room for the caption strip
+	// reserve room for the caption strip (18), jitter margin (10) and slack
+	aw, ah := W-24, H-44
 
 	// Rechunk so the whole payload fits one screen with big, area-efficient
 	// codes: aim for a modest cell count, then let a decent scale fit them.
@@ -65,17 +66,15 @@ func runGUI(m model) error {
 
 	redraw := func() {
 		texts, first, last := m.screen()
-		cols := m.cols
 		if allFit && len(texts) > 2 {
-			// everything is on screen every frame; rotate the codes and nudge
-			// the column count so a decoder that missed a few last grab groups
-			// them differently this time
+			// everything is on screen every frame — rotate the code order so a
+			// decoder that missed a few last grab groups them differently now.
+			// (Column count is fixed so the grid never overflows.)
 			k := m.cycle % (len(texts) - 1)
-			rot := append([]string{texts[0]}, append(append([]string{}, texts[1+k:]...), texts[1:1+k]...)...)
-			texts = rot
-			cols += m.cycle % 3
+			texts = append([]string{texts[0]},
+				append(append([]string{}, texts[1+k:]...), texts[1:1+k]...)...)
 		}
-		grid, err := qrterm.GridImage(texts, cols, scale)
+		grid, err := qrterm.GridImage(texts, m.cols, scale)
 		if err != nil {
 			return
 		}
@@ -86,7 +85,9 @@ func runGUI(m model) error {
 		} else {
 			status += "   whole payload — one screenshot   [q]uit"
 		}
-		win.Blit(withCaption(grid, status))
+		// small per-frame jitter helps gozxing pick up codes it missed
+		jx, jy := (m.cycle*7)%9, (m.cycle*5)%7
+		win.Blit(withCaption(grid, status, jx, jy))
 	}
 	redraw()
 
@@ -192,11 +193,12 @@ func fitDense(m *model, aw, ah, forceScale int) int {
 	return bestScale
 }
 
-// withCaption returns grid with an 18px white caption strip on top.
-func withCaption(grid *image.RGBA, s string) *image.RGBA {
-	const strip = 18
+// withCaption returns grid with an 18px caption strip on top and the grid
+// offset by (jx,jy) px inside a small margin.
+func withCaption(grid *image.RGBA, s string, jx, jy int) *image.RGBA {
+	const strip, margin = 18, 10
 	gw, gh := grid.Rect.Dx(), grid.Rect.Dy()
-	out := image.NewRGBA(image.Rect(0, 0, gw, gh+strip))
+	out := image.NewRGBA(image.Rect(0, 0, gw+margin, gh+strip+margin))
 	for i := range out.Pix {
 		out.Pix[i] = 0xff
 	}
@@ -207,9 +209,9 @@ func withCaption(grid *image.RGBA, s string) *image.RGBA {
 		Dot:  fixed.P(4, 13),
 	}
 	d.DrawString(s)
-	// blit grid below the strip
 	for y := 0; y < gh; y++ {
-		copy(out.Pix[(y+strip)*out.Stride:(y+strip)*out.Stride+gw*4],
+		dy := y + strip + jy
+		copy(out.Pix[dy*out.Stride+jx*4:dy*out.Stride+jx*4+gw*4],
 			grid.Pix[y*grid.Stride:y*grid.Stride+gw*4])
 	}
 	return out
