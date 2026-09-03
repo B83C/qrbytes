@@ -50,11 +50,11 @@ func main() {
 	var o opts
 	var outCSV string
 	flag.DurationVar(&o.noqr, "noqr", envDur("QR_NOQR", 8*time.Second), "give up this fast if no QR is on screen at all")
-	flag.DurationVar(&o.timeout, "timeout", envDur("QR_TIMEOUT", 120*time.Second), "hard cap once a stream is being received")
+	flag.DurationVar(&o.timeout, "timeout", envDur("QR_TIMEOUT", 240*time.Second), "hard cap once a stream is being received")
 	flag.DurationVar(&o.interval, "interval", envDur("QR_INTERVAL", 150*time.Millisecond), "screen-grab period")
-	flag.DurationVar(&o.give, "give-up", envDur("QR_GIVEUP", 20*time.Second), "fail if no new chunk arrives for this long")
+	flag.DurationVar(&o.give, "give-up", envDur("QR_GIVEUP", 25*time.Second), "fail if no new chunk arrives for this long")
 	flag.DurationVar(&o.hold, "hold", envDur("QR_HOLD", 3*time.Second), "keep the status window up this long after finishing")
-	flag.IntVar(&o.cycles, "cycles", envInt("QR_MAX_CYCLES", 4), "fail once the sender has looped this many times with chunks still missing")
+	flag.IntVar(&o.cycles, "cycles", envInt("QR_MAX_CYCLES", 8), "fail once the sender has looped this many times with chunks still missing")
 	flag.StringVar(&outCSV, "output", os.Getenv("QR_OUTPUT"), "comma-separated monitor names to grab (default: all)")
 	flag.StringVar(&o.outDir, "out", ".", "directory to extract into when the sender used -dir")
 	flag.BoolVar(&nowrap, "nowrap", false, "don't re-exec in a terminal for the status view (run headless)")
@@ -203,13 +203,16 @@ func run(ctx context.Context, o opts) error {
 			misses++
 		}
 		if c.Locked() {
+			// only bail once the sender has looped past us at least once and
+			// then stalled — the grid decoder misses a few codes per grab, so
+			// give the cycle a chance to bring the stragglers around.
 			if c.HaveHeader() && c.CyclesSeen >= o.cycles {
 				return done(ctx, ui, o.hold, c, start, extractTo, incompleteErr(fmt.Sprintf(
-					"sender looped %d× since we started and %d/%d chunks still missing", c.CyclesSeen, c.Total-c.Count(), c.Total), c))
+					"sender looped %d× and %d/%d chunks still missing", c.CyclesSeen, c.Total-c.Count(), c.Total), c))
 			}
-			if time.Since(lastProgress) >= o.give {
+			if c.CyclesSeen >= 1 && time.Since(lastProgress) >= o.give {
 				return done(ctx, ui, o.hold, c, start, extractTo,
-					incompleteErr(fmt.Sprintf("no new chunk in %s", o.give), c))
+					incompleteErr(fmt.Sprintf("stalled — no new chunk for %s after a full cycle", o.give), c))
 			}
 		}
 	}

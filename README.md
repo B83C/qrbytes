@@ -65,9 +65,12 @@ data   : 'D' streamID seq totalChunks chunk[chunkSize]                   (fixed 
   how many passes have gone by without guessing from frame order.
 - data QRs are fixed-length (last chunk zero-padded) so every code is the same
   size and the grid never "zooms".
-- The graphical window auto-picks the largest module scale at which the whole
-  grid fits, and only cycles chunks that still don't. `-tui` forces the
-  terminal half-block renderer instead.
+- The graphical window is **full-screen and borderless** (bypasses the WM, so
+  nothing tiles or clips it) with a one-line status caption at the top. It
+  auto-picks a module scale, cycles the grid forever, and **re-shuffles the
+  code layout each frame** so a decoder that missed a few last grab groups
+  them differently next time. `q`/`esc` closes it; `-tui` forces the terminal
+  half-block renderer instead.
 
 ### Status window & notification
 
@@ -93,9 +96,9 @@ terminal (`spawn "qr-recv"` directly) it runs headless and logs to stderr.
 |----------|-----------------------------------------------------|
 | **done** | header + every chunk received → clipboard / extract  |
 | no-qr    | `-noqr` (8s) elapsed with nothing decoded            |
-| timeout  | `-timeout` (120s) elapsed                            |
-| cycles   | sender's loop counter hit `-cycles` (4), still short |
-| give-up  | no new chunk for `-give-up` (20s)                    |
+| timeout  | `-timeout` (240s) elapsed                            |
+| cycles   | sender's loop counter hit `-cycles` (8), still short |
+| give-up  | no new chunk for `-give-up` (25s, only after a full sender cycle)                    |
 
 ## Platform notes
 

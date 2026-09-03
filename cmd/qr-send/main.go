@@ -92,27 +92,11 @@ func main() {
 	}
 	m := model{
 		id: wire.StreamID(comp), origLen: len(raw), compLen: len(comp), src: src,
+		comp: comp, mode: mode,
 		maxPer: *maxPer, fixedCols: *fixedCols, cols: 1, perData: 1,
 		delay: *delay, minDelay: *minDelay, step: *step, scale: *scale,
 	}
-
-	var err error
-	if whole, ok := wire.EncodeWhole(comp, len(raw), mode); ok {
-		// the entire payload fits one QR — a single static frame
-		m.whole = whole
-		m.total = 1
-		m.modules, err = qrterm.Modules(whole)
-	} else {
-		st := wire.NewStream(comp, *chunk, mode)
-		m.st = st
-		m.total = st.NumChunks()
-		m.data = make([]string, m.total)
-		for seq := 0; seq < m.total; seq++ {
-			m.data[seq] = st.Data(seq)
-		}
-		m.modules, err = qrterm.Modules(st.Header(len(raw), 0))
-	}
-	if err != nil {
+	if err := m.rebuild(*chunk); err != nil {
 		die(err)
 	}
 
@@ -174,6 +158,8 @@ type model struct {
 	id                      uint32
 	total, origLen, compLen int
 	src                     string
+	comp                    []byte // compressed payload
+	mode                    int
 	st                      wire.Stream
 	data                    []string
 	whole                   string // non-empty: entire payload in one QR, no cycling
@@ -188,6 +174,29 @@ type model struct {
 	paused                  bool
 	gen                     int // invalidates stale ticks after a delay change / pause
 	w, h                    int
+}
+
+// rebuild (re)frames the payload at the given chunk size: a single 'W' frame
+// if it fits one QR, otherwise a header + N data frames. Sets whole/st/data/
+// total/modules.
+func (m *model) rebuild(chunkSize int) error {
+	m.whole, m.data, m.st = "", nil, wire.Stream{}
+	if whole, ok := wire.EncodeWhole(m.comp, m.origLen, m.mode); ok {
+		m.whole, m.total = whole, 1
+		n, err := qrterm.Modules(whole)
+		m.modules = n
+		return err
+	}
+	st := wire.NewStream(m.comp, chunkSize, m.mode)
+	m.st = st
+	m.total = st.NumChunks()
+	m.data = make([]string, m.total)
+	for seq := 0; seq < m.total; seq++ {
+		m.data[seq] = st.Data(seq)
+	}
+	n, err := qrterm.Modules(st.Header(m.origLen, 0))
+	m.modules = n
+	return err
 }
 
 func clampPer(per, maxPer, total int) int {
