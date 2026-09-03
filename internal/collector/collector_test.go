@@ -121,3 +121,21 @@ func TestIgnoresOtherStream(t *testing.T) {
 		t.Fatalf("err=%v match=%v", err, bytes.Equal(got, a))
 	}
 }
+
+func TestWholeCompletesImmediately(t *testing.T) {
+	raw := []byte("small clipboard text 日本語\n")
+	comp := payload.Compress(raw)
+	text, ok := wire.EncodeWhole(comp, len(raw), wire.ModeText)
+	if !ok {
+		t.Fatal("EncodeWhole")
+	}
+	f, _ := wire.Decode(text)
+	c := New()
+	if !c.Offer(f) || !c.Complete() {
+		t.Fatal("W frame should complete the collector at once")
+	}
+	got, err := c.Payload()
+	if err != nil || string(got) != string(raw) {
+		t.Fatalf("err=%v got=%q", err, got)
+	}
+}

@@ -40,9 +40,9 @@ func main() {
 	delay := flag.Duration("delay", 1200*time.Millisecond, "time each screen of QR codes is shown")
 	minDelay := flag.Duration("min-delay", 150*time.Millisecond, "floor for the +/- speed keys")
 	step := flag.Duration("step", 150*time.Millisecond, "+/- key increment")
-	chunk := flag.Int("chunk", wire.DefaultChunkSize, "compressed bytes per QR (smaller = smaller QR, more frames)")
-	gui := flag.Bool("gui", false, "show the QR grid in a graphical window (denser than a terminal; needs X/Xwayland)")
-	scale := flag.Int("scale", 3, "gui: pixels per QR module")
+	chunk := flag.Int("chunk", wire.DefaultChunkSize, "compressed bytes per QR when the payload needs splitting")
+	tui := flag.Bool("tui", false, "force the terminal view instead of a graphical window")
+	scale := flag.Int("scale", 0, "gui: pixels per QR module (0 = auto, pick the largest that fits the whole payload)")
 	relaunchMode := flag.Int("_mode", 0, "") // internal: payload mode for -float relaunch
 	flag.Parse()
 
@@ -87,38 +87,42 @@ func main() {
 	}
 
 	comp := payload.Compress(raw)
-	st := wire.NewStream(comp, *chunk, mode)
-	total := st.NumChunks()
-
-	data := make([]string, total)
-	for seq := 0; seq < total; seq++ {
-		data[seq] = st.Data(seq)
-	}
-
-	modules, err := qrterm.Modules(st.Header(len(raw), 0))
-	if err != nil {
-		die(err)
-	}
-
 	if *delay < *minDelay {
 		*delay = *minDelay
 	}
 	m := model{
-		id: st.ID, total: total, origLen: len(raw), compLen: len(comp), src: src,
-		st: st, data: data, modules: modules,
-		maxPer: *maxPer, fixedCols: *fixedCols,
-		cols: 1, perData: 1,
-		delay: *delay, minDelay: *minDelay, step: *step,
+		id: wire.StreamID(comp), origLen: len(raw), compLen: len(comp), src: src,
+		maxPer: *maxPer, fixedCols: *fixedCols, cols: 1, perData: 1,
+		delay: *delay, minDelay: *minDelay, step: *step, scale: *scale,
 	}
 
-	if *gui {
-		if err := runGUI(m, *scale); err == nil {
+	var err error
+	if whole, ok := wire.EncodeWhole(comp, len(raw), mode); ok {
+		// the entire payload fits one QR — a single static frame
+		m.whole = whole
+		m.total = 1
+		m.modules, err = qrterm.Modules(whole)
+	} else {
+		st := wire.NewStream(comp, *chunk, mode)
+		m.st = st
+		m.total = st.NumChunks()
+		m.data = make([]string, m.total)
+		for seq := 0; seq < m.total; seq++ {
+			m.data[seq] = st.Data(seq)
+		}
+		m.modules, err = qrterm.Modules(st.Header(len(raw), 0))
+	}
+	if err != nil {
+		die(err)
+	}
+
+	if !*tui && !*float {
+		if e := runGUI(m); e == nil {
 			return
 		} else {
-			fmt.Fprintln(os.Stderr, "qr-send: gui unavailable, using the terminal —", err)
+			fmt.Fprintln(os.Stderr, "qr-send: no graphical window ("+e.Error()+"), using the terminal")
 		}
 	}
-
 	if _, err := tea.NewProgram(m, tea.WithAltScreen()).Run(); err != nil {
 		die(err)
 	}
@@ -172,9 +176,11 @@ type model struct {
 	src                     string
 	st                      wire.Stream
 	data                    []string
-	modules                 int // QR width in modules (same for every frame)
-	maxPer, fixedCols       int // 0 = auto
-	perData, cols           int // current layout: data cells/screen, cols
+	whole                   string // non-empty: entire payload in one QR, no cycling
+	modules                 int    // QR width in modules (same for every frame)
+	maxPer, fixedCols       int    // 0 = auto
+	scale                   int    // gui px/module, 0 = auto
+	perData, cols           int    // current layout: data cells/screen, cols
 	withHeaderCell          bool
 	fit                     int // 0 = grid fits, 1 = only a lone QR fits, 2 = nothing fits
 	off, cycle              int // off = index of the first data chunk shown
@@ -204,6 +210,17 @@ func clampPer(per, maxPer, total int) int {
 // Margins are deliberately generous: terminals under-report usable rows often
 // enough (tab bars, fractional scaling, late SIGWINCH) that a tight fit clips.
 func (m *model) relayout() {
+	if m.whole != "" {
+		m.withHeaderCell = false
+		m.cols, m.perData = 1, 0
+		qw, qh := m.modules, (m.modules+1)/2
+		if qw <= m.w-1 && qh <= m.h-2 {
+			m.fit = 1
+		} else {
+			m.fit = 2
+		}
+		return
+	}
 	qw, qh := m.modules, (m.modules+1)/2 // half-block QR size in chars
 
 	// Grid mode: title + blank + grid, with a safety margin.
@@ -250,6 +267,9 @@ func (m *model) relayout() {
 // screen returns the QR texts for the current page and the data-chunk range it
 // covers (first..last-1; first == -1 means "header only").
 func (m model) screen() (texts []string, first, last int) {
+	if m.whole != "" {
+		return []string{m.whole}, 0, m.total
+	}
 	header := m.st.Header(m.origLen, m.cycle)
 	if m.withHeaderCell {
 		first = m.off
@@ -268,6 +288,9 @@ func (m model) screen() (texts []string, first, last int) {
 
 // advance moves to the next screen, wrapping and counting cycles.
 func (m *model) advance() {
+	if m.whole != "" {
+		return // one static frame
+	}
 	if m.withHeaderCell {
 		m.off += m.perData
 		if m.off >= m.total {

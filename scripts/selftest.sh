@@ -12,7 +12,7 @@ HERE="$(cd "$(dirname "$0")/.." && pwd)"
 find_bin() { [ -x "$HERE/dist/$1" ] && echo "$HERE/dist/$1" || command -v "$1"; }
 QR_SEND="${QR_SEND:-$(find_bin qr-send)}"
 QR_RECV="${QR_RECV:-$(find_bin qr-recv)}"
-[ -x "$QR_SEND" ] && [ -x "$QR_RECV" ] || { echo "build/install first: make  (or ./install.sh)"; exit 1; }
+[ -x "$QR_SEND"  ] && [ -x "$QR_RECV" ] || { echo "build/install first: make  (or ./install.sh)"; exit 1; }
 
 IN="$(mktemp /tmp/qrc-selftest-in.XXXXXX)"
 OUT="$(mktemp /tmp/qrc-selftest-out.XXXXXX)"
@@ -31,7 +31,7 @@ printf 'qrc-selftest-sentinel-%s' "$RANDOM$RANDOM" | wl-copy
 TERM_CMD="${TERM_CMD:-foot --font=monospace:size=7 --title=qrc-selftest --window-size-chars=230x92}"
 
 # exec so the terminal's direct child IS qr-send — killing the window kills it
-setsid $TERM_CMD sh -c "exec '$QR_SEND' -file '$IN'" &
+setsid $TERM_CMD sh -c "exec '$QR_SEND' -file '$IN'" -gui &
 WIN_PGID=$!
 cleanup_win() { kill -- "-$WIN_PGID" 2>/dev/null || true; }
 trap 'cleanup_win; rm -f "$IN" "$OUT"' EXIT

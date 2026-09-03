@@ -28,6 +28,7 @@ type Collector struct {
 	locked     bool
 	haveHeader bool
 	chunks     map[int][]byte
+	whole      []byte // set when a single-frame 'W' payload arrives
 }
 
 // New returns an empty Collector.
@@ -48,6 +49,19 @@ func (c *Collector) Has(seq int) bool { _, ok := c.chunks[seq]; return ok }
 // not seen before.
 func (c *Collector) Offer(f wire.Frame) bool {
 	switch {
+	case f.W != nil:
+		if c.whole != nil {
+			return false
+		}
+		w := f.W
+		c.locked, c.haveHeader = true, true
+		c.StreamID = w.StreamID
+		c.Total = 1
+		c.OrigLen, c.Mode = w.OrigLen, w.Mode
+		c.CompLen = len(w.Comp)
+		c.whole = append([]byte(nil), w.Comp...)
+		return true
+
 	case f.H != nil:
 		h := f.H
 		if !c.locked {
@@ -102,8 +116,11 @@ func (c *Collector) lock(id uint32, total int) {
 // HaveHeader reports whether the stream header has been decoded.
 func (c *Collector) HaveHeader() bool { return c.haveHeader }
 
-// Complete reports whether the header plus every chunk have arrived.
+// Complete reports whether the whole payload is available.
 func (c *Collector) Complete() bool {
+	if c.whole != nil {
+		return true
+	}
 	return c.locked && c.haveHeader && len(c.chunks) == c.Total
 }
 
@@ -115,6 +132,9 @@ func (c *Collector) Missing() []int {
 
 // Payload reassembles and decompresses the stream. It errors unless Complete.
 func (c *Collector) Payload() ([]byte, error) {
+	if c.whole != nil {
+		return payload.Decompress(c.whole)
+	}
 	if !c.haveHeader {
 		return nil, fmt.Errorf("no header yet")
 	}

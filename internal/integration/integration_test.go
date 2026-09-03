@@ -242,3 +242,31 @@ func TestFolderPipeline(t *testing.T) {
 		}
 	}
 }
+
+func TestWholePipeline(t *testing.T) {
+	raw := []byte("https://example.com/very/long?url=with&some=params\nplus a second line 日本語 🎌\n")
+	comp := payload.Compress(raw)
+	text, ok := wire.EncodeWhole(comp, len(raw), wire.ModeText)
+	if !ok {
+		t.Fatal("payload should fit one QR")
+	}
+	// render as the gui would (one QR), simulate a screenshot, decode
+	img, err := qrterm.GridImage([]string{text}, 1, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scr := onScreen(img, 1400, 1000, 60, 60)
+	c := collector.New()
+	for _, got := range qrterm.DecodeAll(scr, false) {
+		if f, e := wire.Decode(got); e == nil {
+			c.Offer(f)
+		}
+	}
+	if !c.Complete() {
+		t.Fatal("one screenshot should complete a whole-payload transfer")
+	}
+	out, err := c.Payload()
+	if err != nil || !bytes.Equal(out, raw) {
+		t.Fatalf("err=%v match=%v", err, err == nil && bytes.Equal(out, raw))
+	}
+}

@@ -1,9 +1,11 @@
 # qr-clip
 
 Move text between machines with QR codes on screen — no network, just line of
-sight. `qr-send` shows zstd-compressed text as an **infinitely cycling grid** of
-QR codes; `qr-recv` screenshots the display in a loop, decodes every code,
-reassembles over a cycle or two, and copies the result to the clipboard.
+sight. `qr-send` shows zstd-compressed text as QR codes in a graphical window;
+`qr-recv` screenshots the display, decodes, and copies the result to the
+clipboard. Small payloads (most snippets, URLs, keys) fit **one QR** — one
+screenshot and you're done. Larger ones tile a grid, cycling only what doesn't
+fit at once.
 
 Two static Go binaries, **Linux and Windows** (amd64 + arm64). On Linux the
 receiver needs `grim` + `wl-clipboard`;
@@ -35,33 +37,37 @@ tar xzf qr-clip.tar.gz && cd qr-clip && ./install.sh   # or  .\install.ps1
 ## How it works
 
 ```
-SENDER  (helix + zellij)                RECEIVER  (niri)
-───────────────────────                 ────────────────
-Space+q -> :pipe-to qr-send -float       Win+.  ->  qr-recv
-  read buffer, zstd compress               grab each monitor:  grim -o … -t ppm -
-  split into chunks (128 B)                 decode every QR in the frame  (gozxing)
-  draw a QR grid sized to the terminal      collect chunks by (streamID, seq)
-  loop forever; the header (with the        once header + all N chunks are in:
-  loop counter) sits in every grid            concat -> trim -> zstd -d -> wl-copy
+SENDER                                  RECEIVER  (niri)
+──────                                  ────────────────
+zstd compress                           Win+.  ->  qr-recv
+ payload ≤ ~2 KB ?                        grab each powered-on monitor
+   -> one QR ('W' frame)                  decode every QR in the frame  (gozxing)
+   else -> header + data chunks           whole frame  -> done in one grab
+ draw in an X11 window, as many           else collect chunks by (streamID, seq)
+ codes as fit at the best scale;          when all present:
+ cycle only the overflow                    concat -> trim -> zstd -d -> clipboard
 ```
 
-Frames are fixed-length binary records, base64'd for an 8-bit-clean QR. Equal
-length ⇒ every QR is the same size, so the grid never "zooms" as frames change.
+Base64'd for an 8-bit-clean QR:
 
 ```
-header : 'H' streamID(u32) totalChunks(u32) origLen(u32) compLen(u32) cycle(u32) mode(u32)
-data   : 'D' streamID(u32) seq(u32) totalChunks(u32) chunk[chunkSize]
+whole  : 'W' streamID(u32) origLen(u32) mode(u32) compressed…            (fits one QR)
+header : 'H' streamID totalChunks origLen compLen cycle mode
+data   : 'D' streamID seq totalChunks chunk[chunkSize]                   (fixed length)
 ```
 
+- **whole frame** — when the compressed payload fits a single version-40 QR
+  (~2 KB, so several KB of text), the entire transfer is one static code: the
+  receiver needs exactly one screenshot.
 - **streamID** = `crc32(compressed)` — the receiver locks onto the first stream
-  it sees and ignores any other, so restarting the sender never mixes payloads.
-- **cycle** — the sender's loop counter, in every header. The receiver reads it
-  instead of guessing passes from frame order (meaningless once a screenshot
-  holds a whole grid).
-- QR codes are **half blocks** (`▀`, one module per column, two per row) so the
-  modules stay square — decoders reject a stretched grid.
-- The grid **auto-fits the terminal** on resize. Too small for even one QR →
-  it says so with the exact size needed.
+  and ignores any other, so restarting the sender never mixes payloads.
+- **cycle** — the sender's loop counter, in every header, so the receiver knows
+  how many passes have gone by without guessing from frame order.
+- data QRs are fixed-length (last chunk zero-padded) so every code is the same
+  size and the grid never "zooms".
+- The graphical window auto-picks the largest module scale at which the whole
+  grid fits, and only cycles chunks that still don't. `-tui` forces the
+  terminal half-block renderer instead.
 
 ### Status window & notification
 
@@ -156,19 +162,16 @@ Keys: `q`/`esc` quit · `space` pause · `+`/`-` speed · `r` restart cycle
 |------|---------|--|
 | `-file PATH` | | read the payload from a file |
 | `-dir PATH` | | send a whole directory (tar; the receiver extracts it) |
-| `-chunk N` | 128 | **density knob** — bytes per QR. Raise (e.g. `-chunk 256`) for denser codes and fewer frames; needs a bigger window. Lower for a smaller QR. |
-| `-gui` | | show the grid in a **graphical window** (X / Xwayland) — much denser than a terminal |
-| `-scale N` | 3 | `-gui`: pixels per QR module (lower = denser, 2 is usually still readable) |
-| `-delay D` | 1.2s | time each screen is shown |
+| `-tui` | | force the terminal half-block view (default is a graphical window) |
+| `-scale N` | auto | window px per QR module — auto picks the largest at which the whole grid fits |
+| `-chunk N` | 128 | bytes per QR *when* the payload needs splitting |
+| `-delay D` | 1.2s | time each screen is shown (only when cycling) |
 | `-min-delay` / `-step` | 150ms | bounds for the `+`/`-` keys |
 | `-per N` / `-cols N` | auto | cap codes per screen / force column count |
-| `-float` | | relaunch in a zellij floating pane (helix uses this; forwards the other flags) |
+| `-float` | | relaunch in a zellij floating pane, terminal view (helix uses this) |
 
-`-gui` fits many more codes per screen than a terminal (no character-cell
-limit) — pair it with `-chunk 256` for the fewest cycles. Falls back to the
-terminal view if it can't open a window.
-
-Bigger window / smaller font ⇒ more codes per screen ⇒ fewer cycles.
+The graphical window is the default; it needs X or Xwayland. `-tui` (and the
+`-float` path) use the terminal.
 
 ### Sending a folder
 

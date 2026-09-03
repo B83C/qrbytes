@@ -29,7 +29,13 @@ const DefaultChunkSize = 128
 const (
 	kindHeader = 'H'
 	kindData   = 'D'
-	dataHdr    = 13 // kind byte + 3 uint32
+	kindWhole  = 'W' // entire payload in one QR
+	dataHdr    = 13  // kind byte + 3 uint32
+	wholeHdr   = 13  // 'W' + streamID + origLen + mode
+
+	// WholeMax is the largest compressed payload that fits one QR frame
+	// (version 40, EC level Low, byte mode ≈ 2953 bytes, minus header + base64).
+	WholeMax = 2953*3/4 - wholeHdr
 )
 
 var b64 = base64.StdEncoding
@@ -58,6 +64,29 @@ type Data struct {
 	Seq         int
 	TotalChunks int
 	Chunk       []byte
+}
+
+// Whole is the entire compressed payload in a single frame.
+type Whole struct {
+	StreamID uint32
+	OrigLen  int
+	Mode     int
+	Comp     []byte
+}
+
+// EncodeWhole renders the whole compressed payload as one base64 QR frame.
+// ok is false if it is too big for a single QR (use a Stream instead).
+func EncodeWhole(comp []byte, origLen, mode int) (text string, ok bool) {
+	if len(comp) > WholeMax {
+		return "", false
+	}
+	buf := make([]byte, wholeHdr+len(comp))
+	buf[0] = kindWhole
+	binary.BigEndian.PutUint32(buf[1:], StreamID(comp))
+	binary.BigEndian.PutUint32(buf[5:], uint32(origLen))
+	binary.BigEndian.PutUint32(buf[9:], uint32(mode))
+	copy(buf[wholeHdr:], comp)
+	return b64.EncodeToString(buf), true
 }
 
 // StreamID returns the id for a compressed payload.
@@ -129,10 +158,11 @@ func (s Stream) Data(seq int) string {
 // ErrNotFrame is returned when text is not a qr-clip frame.
 var ErrNotFrame = errors.New("wire: not a qr-clip frame")
 
-// Frame is a decoded header or data frame; exactly one of H/D is non-nil.
+// Frame is a decoded frame; exactly one of H/D/W is non-nil.
 type Frame struct {
 	H *Header
 	D *Data
+	W *Whole
 }
 
 // Decode parses base64 QR text into a Frame.
@@ -142,6 +172,13 @@ func Decode(text string) (Frame, error) {
 		return Frame{}, ErrNotFrame
 	}
 	switch raw[0] {
+	case kindWhole:
+		return Frame{W: &Whole{
+			StreamID: binary.BigEndian.Uint32(raw[1:]),
+			OrigLen:  int(binary.BigEndian.Uint32(raw[5:])),
+			Mode:     int(binary.BigEndian.Uint32(raw[9:])),
+			Comp:     raw[wholeHdr:],
+		}}, nil
 	case kindHeader:
 		if len(raw) < headerFixed {
 			return Frame{}, ErrNotFrame

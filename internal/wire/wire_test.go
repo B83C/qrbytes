@@ -74,3 +74,28 @@ func TestReassembleMissing(t *testing.T) {
 		t.Fatalf("got %v", missing)
 	}
 }
+
+func TestWholeRoundTrip(t *testing.T) {
+	for _, n := range []int{0, 10, 500, WholeMax, WholeMax + 1} {
+		comp := make([]byte, n)
+		rand.Read(comp)
+		text, ok := EncodeWhole(comp, n*2, ModeArchive)
+		if n <= WholeMax {
+			if !ok {
+				t.Fatalf("n=%d: EncodeWhole said too big", n)
+			}
+			f, err := Decode(text)
+			if err != nil || f.W == nil {
+				t.Fatalf("n=%d decode: %v", n, err)
+			}
+			if f.W.OrigLen != n*2 || f.W.Mode != ModeArchive || f.W.StreamID != StreamID(comp) {
+				t.Fatalf("n=%d meta: %+v", n, f.W)
+			}
+			if !bytes.Equal(f.W.Comp, comp) {
+				t.Fatalf("n=%d comp mismatch", n)
+			}
+		} else if ok {
+			t.Fatalf("n=%d: should not fit one QR", n)
+		}
+	}
+}

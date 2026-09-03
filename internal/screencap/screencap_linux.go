@@ -36,13 +36,19 @@ func Outputs(ctx context.Context) []string {
 		c, cancel := context.WithTimeout(ctx, 2*time.Second)
 		defer cancel()
 		if b, err := exec.CommandContext(c, "niri", "msg", "--json", "outputs").Output(); err == nil {
-			var m map[string]json.RawMessage
+			var m map[string]struct {
+				Logical *json.RawMessage `json:"logical"`
+			}
 			if json.Unmarshal(b, &m) == nil && len(m) > 0 {
 				names := make([]string, 0, len(m))
-				for k := range m {
-					names = append(names, k)
+				for k, v := range m {
+					if v.Logical != nil { // skip powered-off outputs
+						names = append(names, k)
+					}
 				}
-				return names
+				if len(names) > 0 {
+					return names
+				}
 			}
 		}
 	}
