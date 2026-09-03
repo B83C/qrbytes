@@ -11,13 +11,14 @@ Two static Go binaries, one per side. The receiver needs `grim` and `wl-copy`
 ## Quick start
 
 ```bash
-./install.sh            # builds + installs qr-send and qr-recv to ~/.local/bin
+./install.sh            # installs qr-send and qr-recv to ~/.local/bin
 ```
 
-Then wire up the keybinds it prints (helix `space-q`, niri `Mod+Period`).
+Then add the keybinds it prints (helix `space-q`, niri `Mod+Period`).
 
-`go` is used to build; if it's missing, `install.sh` falls back to a prebuilt
-binary in `dist/` — make one elsewhere with `make dist` and copy `dist/` over.
+Static amd64/arm64 binaries ship in `dist/`, so a plain `git clone` installs
+with no toolchain and no internet — ideal for the offline sender machine. If a
+prebuilt for your arch is missing and `go` is present, it builds from source.
 
 ## How it works
 
@@ -136,7 +137,7 @@ internal/collector   reassembly, missing/cycle tracking
 internal/input       resolve stdin / file / args / clipboard
 internal/sys         dms notify, wl-copy
 scripts/selftest.sh  live end-to-end test
-legacy-shell/        the original shell implementation (unused)
+dist/*.{amd64,arm64} committed prebuilt binaries (rebuild: make dist)
 ```
 
 ## Limits

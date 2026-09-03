@@ -1,6 +1,0 @@
-#!/usr/bin/env bash
-# qr-stdin — helix `:pipe-to qr-stdin`: stream the piped buffer as cycling QR
-# frames in the current terminal (no zellij floating pane). See qr-send.
-set -euo pipefail
-BINDIR="$(dirname "$(readlink -f "$0")")"
-exec "$BINDIR/qr-send" -
