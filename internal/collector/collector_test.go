@@ -15,7 +15,7 @@ func frames(t *testing.T, raw []byte) (uint32, int, []wire.Frame) {
 	id := wire.StreamID(comp)
 	total := wire.NumChunks(len(comp))
 	var fs []wire.Frame
-	hf, _ := wire.Decode(wire.EncodeHeader(wire.Header{StreamID: id, TotalChunks: total, OrigLen: len(raw)}))
+	hf, _ := wire.Decode(wire.EncodeHeader(wire.Header{StreamID: id, TotalChunks: total, OrigLen: len(raw), CompLen: len(comp)}))
 	fs = append(fs, hf)
 	for seq := 0; seq < total; seq++ {
 		df, _ := wire.Decode(wire.EncodeData(id, seq, comp))

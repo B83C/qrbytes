@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# End-to-end self test: open qr-send in a real terminal window, run qr-recv
+# against the live screen, diff the clipboard against the input.
+#
+#   scripts/selftest.sh [bytes]        # random payload of N bytes (default 4000)
+#   scripts/selftest.sh path/to/file   # send a real file
+#
+# Needs: a running Wayland compositor, `foot` (or set TERM_CMD), grim, wl-clipboard.
+set -euo pipefail
+
+HERE="$(cd "$(dirname "$0")/.." && pwd)"
+QR_SEND="${QR_SEND:-$HERE/dist/qr-send}"
+QR_RECV="${QR_RECV:-$HERE/dist/qr-recv}"
+[ -x "$QR_SEND" ] && [ -x "$QR_RECV" ] || { echo "build first: make"; exit 1; }
+
+IN="$(mktemp /tmp/qrc-selftest-in.XXXXXX)"
+OUT="$(mktemp /tmp/qrc-selftest-out.XXXXXX)"
+trap 'rm -f "$IN" "$OUT"' EXIT
+
+if [ "${1:-}" ] && [ -f "$1" ]; then
+  cp "$1" "$IN"
+else
+  n="${1:-4000}"
+  { head -c "$n" /dev/urandom | base64 -w0; printf '\ntail line 日本語 🎌\n'; } > "$IN"
+fi
+echo "input: $(wc -c < "$IN") bytes  ($(sha256sum < "$IN" | cut -c1-16))"
+
+printf 'qrc-selftest-sentinel-%s' "$RANDOM$RANDOM" | wl-copy
+
+
+TERM_CMD="${TERM_CMD:-foot --font=monospace:size=7 --title=qrc-selftest --window-size-chars=230x92}"
+
+# exec so the terminal's direct child IS qr-send — killing the window kills it
+setsid $TERM_CMD sh -c "exec '$QR_SEND' -file '$IN'" &
+WIN_PGID=$!
+cleanup_win() { kill -- "-$WIN_PGID" 2>/dev/null || true; }
+trap 'cleanup_win; rm -f "$IN" "$OUT"' EXIT
+
+echo "sender window up (grid auto-fits terminal). giving it 4s to render…"
+sleep 4
+
+echo "running qr-recv against the live screen…"
+set +e
+QR_NOQR="${QR_NOQR:-15}" QR_TIMEOUT="${QR_TIMEOUT:-60}" "$QR_RECV"
+RC=$?
+set -e
+
+cleanup_win
+sleep 0.3
+wl-paste --no-newline > "$OUT" || true
+
+echo "----"
+if [ "$RC" -ne 0 ]; then
+  echo "FAIL: qr-recv exited $RC"
+  exit 1
+fi
+# wl-paste drops one trailing newline; compare accordingly
+if diff <(cat "$IN") <(printf '%s\n' "$(cat "$OUT")") >/dev/null 2>&1 \
+   || cmp -s "$IN" "$OUT"; then
+  echo "PASS: clipboard matches input ($(wc -c < "$OUT") bytes)"
+else
+  echo "FAIL: clipboard differs"
+  echo "  in  tail: $(tail -c 40 "$IN"  | xxd | tail -1)"
+  echo "  out tail: $(tail -c 40 "$OUT" | xxd | tail -1)"
+  exit 1
+fi

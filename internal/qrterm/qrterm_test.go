@@ -18,7 +18,7 @@ func TestEncodeRasterDecode(t *testing.T) {
 	}
 	png.DisableBorder = false
 	img := png.Image(512)
-	got := DecodeAll(img)
+	got := DecodeAll(img, false)
 	if len(got) != 1 || got[0] != want {
 		t.Fatalf("got %#v want [%q]", got, want)
 	}
@@ -51,7 +51,7 @@ func TestDecodeMultiple(t *testing.T) {
 			canvas.Set(x+380, y+20, ib.At(x, y))
 		}
 	}
-	got := DecodeAll(canvas)
+	got := DecodeAll(canvas, false)
 	if len(got) != 2 {
 		t.Fatalf("got %#v", got)
 	}

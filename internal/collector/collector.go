@@ -13,11 +13,13 @@ type Collector struct {
 	StreamID uint32
 	Total    int
 	OrigLen  int
+	CompLen  int
 	Cycles   int // completed sender cycles observed (via seq wrap)
 
-	locked  bool
-	chunks  map[int][]byte
-	lastSeq int
+	locked     bool
+	haveHeader bool
+	chunks     map[int][]byte
+	lastSeq    int
 }
 
 // New returns an empty Collector.
@@ -38,14 +40,19 @@ func (c *Collector) Offer(f wire.Frame) bool {
 	case f.H != nil:
 		h := f.H
 		if !c.locked {
-			c.lock(h.StreamID, h.TotalChunks, h.OrigLen)
+			c.lock(h.StreamID, h.TotalChunks)
+		}
+		if h.StreamID == c.StreamID && !c.haveHeader {
+			c.haveHeader = true
+			c.OrigLen = h.OrigLen
+			c.CompLen = h.CompLen
 		}
 		return false
 
 	case f.D != nil:
 		d := f.D
 		if !c.locked {
-			c.lock(d.StreamID, d.TotalChunks, 0)
+			c.lock(d.StreamID, d.TotalChunks)
 		}
 		if d.StreamID != c.StreamID {
 			return false // a different stream — ignore
@@ -68,17 +75,19 @@ func (c *Collector) Offer(f wire.Frame) bool {
 	return false
 }
 
-func (c *Collector) lock(id uint32, total, origLen int) {
+func (c *Collector) lock(id uint32, total int) {
 	c.locked = true
 	c.StreamID = id
 	c.Total = total
-	if origLen > 0 {
-		c.OrigLen = origLen
-	}
 }
 
-// Complete reports whether every chunk has arrived.
-func (c *Collector) Complete() bool { return c.locked && len(c.chunks) == c.Total }
+// HaveHeader reports whether the stream header has been decoded.
+func (c *Collector) HaveHeader() bool { return c.haveHeader }
+
+// Complete reports whether the header plus every chunk have arrived.
+func (c *Collector) Complete() bool {
+	return c.locked && c.haveHeader && len(c.chunks) == c.Total
+}
 
 // Missing lists absent chunk indices.
 func (c *Collector) Missing() []int {
@@ -88,9 +97,15 @@ func (c *Collector) Missing() []int {
 
 // Payload reassembles and decompresses the stream. It errors unless Complete.
 func (c *Collector) Payload() ([]byte, error) {
+	if !c.haveHeader {
+		return nil, fmt.Errorf("no header yet")
+	}
 	comp, miss := wire.Reassemble(c.chunks, c.Total)
 	if len(miss) != 0 {
 		return nil, fmt.Errorf("incomplete: missing %v", miss)
+	}
+	if c.CompLen > 0 && c.CompLen <= len(comp) {
+		comp = comp[:c.CompLen] // drop zero-padding from the last chunk
 	}
 	if got := wire.StreamID(comp); got != c.StreamID {
 		return nil, fmt.Errorf("checksum mismatch (have %08x want %08x)", got, c.StreamID)

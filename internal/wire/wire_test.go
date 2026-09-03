@@ -7,22 +7,21 @@ import (
 )
 
 func TestRoundTrip(t *testing.T) {
-	for _, n := range []int{0, 1, 699, 700, 701, 5000, 20000} {
+	for _, n := range []int{0, 1, ChunkSize - 1, ChunkSize, ChunkSize + 1, 5000, 20000} {
 		payload := make([]byte, n)
 		rand.Read(payload)
 		id := StreamID(payload)
 		total := NumChunks(len(payload))
 
-		chunks := map[int][]byte{}
-		// header
-		hf, err := Decode(EncodeHeader(Header{id, total, n}))
+		hf, err := Decode(EncodeHeader(Header{id, total, n, len(payload)}))
 		if err != nil || hf.H == nil {
 			t.Fatalf("n=%d header decode: %v", n, err)
 		}
-		if hf.H.StreamID != id || hf.H.TotalChunks != total || hf.H.OrigLen != n {
+		if hf.H.StreamID != id || hf.H.TotalChunks != total || hf.H.OrigLen != n || hf.H.CompLen != len(payload) {
 			t.Fatalf("n=%d header mismatch: %+v", n, hf.H)
 		}
-		// data
+
+		chunks := map[int][]byte{}
 		for seq := 0; seq < total; seq++ {
 			df, err := Decode(EncodeData(id, seq, payload))
 			if err != nil || df.D == nil {
@@ -31,14 +30,33 @@ func TestRoundTrip(t *testing.T) {
 			if df.D.StreamID != id || df.D.Seq != seq || df.D.TotalChunks != total {
 				t.Fatalf("n=%d seq=%d meta mismatch: %+v", n, seq, df.D)
 			}
+			if len(df.D.Chunk) != ChunkSize {
+				t.Fatalf("n=%d seq=%d chunk len %d want %d", n, seq, len(df.D.Chunk), ChunkSize)
+			}
 			chunks[seq] = append([]byte(nil), df.D.Chunk...)
 		}
 		got, missing := Reassemble(chunks, total)
 		if len(missing) != 0 {
 			t.Fatalf("n=%d missing %v", n, missing)
 		}
+		got = got[:hf.H.CompLen]
 		if !bytes.Equal(got, payload) {
 			t.Fatalf("n=%d payload mismatch (%d vs %d)", n, len(got), len(payload))
+		}
+	}
+}
+
+func TestUniformFrameSize(t *testing.T) {
+	p := make([]byte, 4000)
+	rand.Read(p)
+	id := StreamID(p)
+	want := len(EncodeData(id, 0, p))
+	if got := len(EncodeHeader(Header{id, NumChunks(len(p)), len(p), len(p)})); got != want {
+		t.Fatalf("header text len %d, data text len %d — must match to avoid zoom", got, want)
+	}
+	for seq := 0; seq < NumChunks(len(p)); seq++ {
+		if got := len(EncodeData(id, seq, p)); got != want {
+			t.Fatalf("seq %d text len %d want %d", seq, got, want)
 		}
 	}
 }

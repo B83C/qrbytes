@@ -46,7 +46,7 @@ func buildFrames(raw []byte) (uint32, int, []string) {
 	comp := payload.Compress(raw)
 	id := wire.StreamID(comp)
 	total := wire.NumChunks(len(comp))
-	texts := []string{wire.EncodeHeader(wire.Header{StreamID: id, TotalChunks: total, OrigLen: len(raw)})}
+	texts := []string{wire.EncodeHeader(wire.Header{StreamID: id, TotalChunks: total, OrigLen: len(raw), CompLen: len(comp)})}
 	for seq := 0; seq < total; seq++ {
 		texts = append(texts, wire.EncodeData(id, seq, comp))
 	}
@@ -65,7 +65,7 @@ func TestScreenPipeline(t *testing.T) {
 	for pass := 0; pass < 2 && !c.Complete(); pass++ {
 		for _, txt := range texts {
 			scr := onScreen(renderFrame(t, txt, 700), 1920, 1080, 300, 120)
-			for _, got := range qrterm.DecodeAll(scr) {
+			for _, got := range qrterm.DecodeAll(scr, false) {
 				f, err := wire.Decode(got)
 				if err != nil {
 					t.Fatalf("decoded QR is not a frame: %v", err)
@@ -87,13 +87,84 @@ func TestScreenPipeline(t *testing.T) {
 	}
 }
 
+// several frame QRs tiled on one screenshot — the grid path
+func TestScreenPipelineGrid(t *testing.T) {
+	raw := make([]byte, 9000)
+	rand.Read(raw)
+	_, total, texts := buildFrames(raw)
+
+	const per = 6 // 1 header + 5 data per screen, like `qr-send -per 6 -cols 3`
+	c := collector.New()
+	screens := 0
+	for base := 1; base < len(texts) && !c.Complete(); base += per - 1 {
+		cells := []string{texts[0]} // header
+		for i := base; i < base+per-1 && i < len(texts); i++ {
+			cells = append(cells, texts[i])
+		}
+		scr := tileGrid(t, cells, 3, 360)
+		hits := 0
+		for _, got := range qrterm.DecodeAll(scr, false) {
+			if f, err := wire.Decode(got); err == nil {
+				if c.Offer(f) {
+					hits++
+				}
+			}
+		}
+		screens++
+		if hits == 0 {
+			t.Fatalf("screen %d: decoded nothing from a %d-cell grid", screens, len(cells))
+		}
+	}
+	if !c.Complete() {
+		t.Fatalf("incomplete after %d screens: %d/%d, missing %v", screens, c.Count(), total, c.Missing())
+	}
+	out, err := c.Payload()
+	if err != nil || !bytes.Equal(out, raw) {
+		t.Fatalf("err=%v match=%v", err, err == nil && bytes.Equal(out, raw))
+	}
+	t.Logf("%d chunks reassembled in %d screens (~%d QR/screen)", total, screens, per)
+}
+
+// tileGrid lays out cell QRs in a cols-wide grid on a white canvas.
+func tileGrid(t *testing.T, cells []string, cols, px int) image.Image {
+	t.Helper()
+	imgs := make([]image.Image, len(cells))
+	for i, txt := range cells {
+		q, err := qrgen.New(txt, qrgen.Medium)
+		if err != nil {
+			t.Fatal(err)
+		}
+		imgs[i] = q.Image(px)
+	}
+	rows := (len(cells) + cols - 1) / cols
+	gap := 40
+	W := cols*px + (cols+1)*gap
+	H := rows*px + (rows+1)*gap
+	canvas := image.NewRGBA(image.Rect(0, 0, W, H))
+	for y := 0; y < H; y++ {
+		for x := 0; x < W; x++ {
+			canvas.Set(x, y, color.White)
+		}
+	}
+	for i, im := range imgs {
+		ox := gap + (i%cols)*(px+gap)
+		oy := gap + (i/cols)*(px+gap)
+		for y := 0; y < px; y++ {
+			for x := 0; x < px; x++ {
+				canvas.Set(ox+x, oy+y, im.At(x, y))
+			}
+		}
+	}
+	return canvas
+}
+
 func TestScreenPipelineTrailingNewlineAndUnicode(t *testing.T) {
 	raw := []byte("first line\nsecond line\n日本語 テスト 🎌\n")
 	_, _, texts := buildFrames(raw)
 	c := collector.New()
 	for _, txt := range texts {
 		scr := onScreen(renderFrame(t, txt, 600), 1280, 800, 40, 40)
-		for _, got := range qrterm.DecodeAll(scr) {
+		for _, got := range qrterm.DecodeAll(scr, false) {
 			f, _ := wire.Decode(got)
 			c.Offer(f)
 		}

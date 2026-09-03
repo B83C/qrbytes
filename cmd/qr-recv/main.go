@@ -17,6 +17,7 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"image"
 	"os"
 	"os/signal"
 	"strings"
@@ -42,7 +43,7 @@ func main() {
 	var o opts
 	flag.DurationVar(&o.noqr, "noqr", envDur("QR_NOQR", 8*time.Second), "give up this fast if no QR is on screen at all")
 	flag.DurationVar(&o.timeout, "timeout", envDur("QR_TIMEOUT", 90*time.Second), "hard cap once a stream is being received")
-	flag.DurationVar(&o.interval, "interval", envDur("QR_INTERVAL", 350*time.Millisecond), "screen-grab period")
+	flag.DurationVar(&o.interval, "interval", envDur("QR_INTERVAL", 150*time.Millisecond), "screen-grab period")
 	flag.IntVar(&o.cycles, "cycles", envInt("QR_MAX_CYCLES", 3), "give up after this many sender cycles with chunks missing")
 	flag.IntVar(&o.stall, "stall", envInt("QR_STALL", 60), "give up after this many grabs with no new chunk")
 	flag.Parse()
@@ -66,13 +67,44 @@ func run(ctx context.Context, o opts) error {
 	sys.Notify("scanning screen for a QR stream…", "photo_camera", 3000)
 	logf("scanning · no-qr %s · timeout %s · max %d cycles", o.noqr, o.timeout, o.cycles)
 
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	// Grabber goroutine: keep the freshest screenshot available so decode (CPU)
+	// and capture (I/O) overlap. A slow decode just means we skip stale frames.
+	frames := make(chan image.Image, 1)
+	go func() {
+		defer close(frames)
+		for {
+			if ctx.Err() != nil {
+				return
+			}
+			img, err := wlshot.Grab(ctx)
+			if err != nil {
+				if ctx.Err() != nil {
+					return
+				}
+				logf("grab: %v", err)
+				time.Sleep(o.interval)
+				continue
+			}
+			select { // discard a stale unconsumed frame
+			case <-frames:
+			default:
+			}
+			select {
+			case frames <- img:
+			case <-ctx.Done():
+				return
+			}
+			time.Sleep(o.interval)
+		}
+	}()
+
 	c := collector.New()
 	start := time.Now()
 	stall := 0
 	notifiedStream := false
-
-	tick := time.NewTicker(o.interval)
-	defer tick.Stop()
 
 	for {
 		elapsed := time.Since(start)
@@ -86,27 +118,27 @@ func run(ctx context.Context, o opts) error {
 			return fmt.Errorf("no QR code detected on screen (%s)", o.timeout)
 		}
 
-		img, err := wlshot.Grab(ctx)
-		if err != nil {
-			if ctx.Err() != nil {
-				return fmt.Errorf("interrupted")
+		var img image.Image
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("interrupted")
+		case img = <-frames:
+			if img == nil {
+				return fmt.Errorf("screenshot backend stopped")
 			}
-			logf("grab: %v", err)
-			if err := sleep(ctx, o.interval); err != nil {
-				return err
-			}
-			continue
 		}
 
+		// fast pass; only pay for TRY_HARDER once we're clearly stuck
+		hard := stall > 8
 		got := 0
-		for _, text := range qrterm.DecodeAll(img) {
+		for _, text := range qrterm.DecodeAll(img, hard) {
 			f, err := wire.Decode(text)
 			if err != nil {
 				continue
 			}
 			if c.Offer(f) {
 				got++
-				logf("+ chunk (%d/%d)", c.Count(), c.Total)
+				logf("+ chunk (%d/%d)%s", c.Count(), c.Total, hdrTag(c))
 			}
 		}
 
@@ -126,20 +158,21 @@ func run(ctx context.Context, o opts) error {
 			stall++
 		}
 		if c.Locked() {
-			if c.Cycles >= o.cycles {
+			if c.Cycles >= o.cycles && !c.Complete() {
 				return incompleteErr(fmt.Sprintf("incomplete after %d cycles", c.Cycles), c)
 			}
 			if stall >= o.stall {
 				return incompleteErr(fmt.Sprintf("stalled (no new frame in ~%s)", time.Duration(o.stall)*o.interval), c)
 			}
 		}
-
-		select {
-		case <-ctx.Done():
-			return fmt.Errorf("interrupted")
-		case <-tick.C:
-		}
 	}
+}
+
+func hdrTag(c *collector.Collector) string {
+	if c.HaveHeader() {
+		return ""
+	}
+	return " (awaiting header)"
 }
 
 func finish(c *collector.Collector) error {
@@ -171,17 +204,6 @@ func fail(msg string) {
 }
 
 func logf(format string, a ...any) { fmt.Fprintf(os.Stderr, "qr-recv: "+format+"\n", a...) }
-
-func sleep(ctx context.Context, d time.Duration) error {
-	t := time.NewTimer(d)
-	defer t.Stop()
-	select {
-	case <-ctx.Done():
-		return fmt.Errorf("interrupted")
-	case <-t.C:
-		return nil
-	}
-}
 
 func envDur(key string, def time.Duration) time.Duration {
 	if v := os.Getenv(key); v != "" {
