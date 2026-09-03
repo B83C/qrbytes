@@ -28,6 +28,7 @@ import (
 
 	"qr-clip/internal/archive"
 	"qr-clip/internal/collector"
+	"qr-clip/internal/notify"
 	"qr-clip/internal/qrterm"
 	"qr-clip/internal/screencap"
 	"qr-clip/internal/sys"
@@ -214,8 +215,19 @@ func run(ctx context.Context, o opts) error {
 	}
 }
 
-// done draws the final status line, holds it, and returns err (nil = success).
+// done draws the final status line, fires a desktop notification, holds the
+// window, and returns err (nil = success).
 func done(ctx context.Context, ui bool, hold time.Duration, c *collector.Collector, start time.Time, extractTo string, err error) error {
+	if err == nil {
+		if c.Mode == wire.ModeArchive {
+			notify.Send("qr-clip: received", "extracted to "+extractTo, false)
+		} else {
+			notify.Send("qr-clip: received", fmt.Sprintf("%d bytes on the clipboard", c.OrigLen), false)
+		}
+	} else {
+		notify.Send("qr-clip: failed", err.Error(), true)
+	}
+
 	if ui {
 		drawStatus(c, start, extractTo)
 		msg := "\x1b[32m✓ done\x1b[0m"
@@ -223,9 +235,14 @@ func done(ctx context.Context, ui bool, hold time.Duration, c *collector.Collect
 			msg = "\x1b[31m✗ " + err.Error() + "\x1b[0m"
 		}
 		fmt.Print("\n\n  " + msg)
-		select {
-		case <-ctx.Done():
-		case <-time.After(hold):
+		if hold < 0 { // hold<0 -> wait for a keypress
+			var b [1]byte
+			os.Stdin.Read(b[:])
+		} else {
+			select {
+			case <-ctx.Done():
+			case <-time.After(hold):
+			}
 		}
 	}
 	return err
