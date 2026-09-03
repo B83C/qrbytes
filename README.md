@@ -48,16 +48,16 @@ zstd compress                           Win+.  ->  qr-recv
  cycle only the overflow                    concat -> trim -> zstd -d -> clipboard
 ```
 
-Base64'd for an 8-bit-clean QR:
+Frames are raw bytes (QR byte mode is 8-bit clean; no base64):
 
 ```
-whole  : 'W' streamID(u32) origLen(u32) mode(u32) compressed…            (fits one QR)
+whole  : 'W' streamID origLen mode compressed…    (fits one QR, ≤ ~2.9 KB compressed)
 header : 'H' streamID totalChunks origLen compLen cycle mode
 data   : 'D' streamID seq totalChunks chunk[chunkSize]                   (fixed length)
 ```
 
 - **whole frame** — when the compressed payload fits a single version-40 QR
-  (~2 KB, so several KB of text), the entire transfer is one static code: the
+  (~2.9 KB compressed = often 10+ KB of text), the whole transfer is one static code: the
   receiver needs exactly one screenshot.
 - **streamID** = `crc32(compressed)` — the receiver locks onto the first stream
   and ignores any other, so restarting the sender never mixes payloads.
