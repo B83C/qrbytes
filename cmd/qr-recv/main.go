@@ -4,13 +4,13 @@
 //
 // Bind it in niri:  Mod+Period { spawn "qr-recv"; }
 //
-// Stop conditions (each ends with a dms notification):
+// Stop conditions (each ends with a dms notification unless -quiet):
 //
-//	done     every chunk received      -> wl-copy + "done"
-//	no-qr    -noqr elapsed, no frame    -> "no QR code detected"
+//	done     every chunk received              -> wl-copy + "done"
+//	no-qr    -noqr elapsed, nothing decoded
 //	timeout  -timeout elapsed
-//	cycles   sender looped -cycles times, chunks still missing
-//	stall    -stall grabs with no new chunk
+//	cycles   sender's own loop counter hit -cycles and chunks still missing
+//	give-up  no new chunk for -give-up
 package main
 
 import (
@@ -49,6 +49,7 @@ func main() {
 	flag.DurationVar(&o.give, "give-up", envDur("QR_GIVEUP", 20*time.Second), "fail if no new chunk arrives for this long")
 	flag.IntVar(&o.cycles, "cycles", envInt("QR_MAX_CYCLES", 4), "fail once the sender has looped this many times with chunks still missing")
 	flag.StringVar(&outCSV, "output", os.Getenv("QR_OUTPUT"), "comma-separated monitor names to grab (default: all)")
+	flag.BoolVar(&quietNotify, "quiet", os.Getenv("QR_QUIET") != "", "no desktop notifications (they can overlay a QR on a shared screen)")
 	flag.Parse()
 	if outCSV != "" {
 		o.outputs = strings.Split(outCSV, ",")
@@ -202,26 +203,43 @@ func finish(c *collector.Collector) error {
 		return fmt.Errorf("wl-copy failed: %w", err)
 	}
 	logf("done — %d bytes copied", len(data))
-	sys.Notify(fmt.Sprintf("done — %d bytes copied to clipboard", len(data)), "content_paste", 4000)
+	notify(fmt.Sprintf("done — %d bytes copied to clipboard", len(data)), "content_paste", 4000)
 	return nil
 }
 
 func incompleteErr(reason string, c *collector.Collector) error {
 	miss := c.Missing()
-	strs := make([]string, len(miss))
-	for i, v := range miss {
+	const show = 12
+	shown := miss
+	tail := ""
+	if len(miss) > show {
+		shown = miss[:show]
+		tail = fmt.Sprintf(" …+%d more", len(miss)-show)
+	}
+	strs := make([]string, len(shown))
+	for i, v := range shown {
 		strs[i] = fmt.Sprint(v)
 	}
-	return fmt.Errorf("%s — got %d/%d, missing: %s", reason, c.Count(), c.Total, strings.Join(strs, " "))
+	return fmt.Errorf("%s — got %d/%d, missing: %s%s",
+		reason, c.Count(), c.Total, strings.Join(strs, " "), tail)
 }
 
 func fail(msg string) {
 	fmt.Fprintln(os.Stderr, "qr-recv:", msg)
-	sys.Notify(msg, "error", 8000)
+	notify(msg, "error", 8000)
 	os.Exit(1)
 }
 
 func logf(format string, a ...any) { fmt.Fprintf(os.Stderr, "qr-recv: "+format+"\n", a...) }
+
+var quietNotify bool
+
+// notify is sys.Notify unless -quiet.
+func notify(body, icon string, ms int) {
+	if !quietNotify {
+		sys.Notify(body, icon, ms)
+	}
+}
 
 func envDur(key string, def time.Duration) time.Duration {
 	if v := os.Getenv(key); v != "" {

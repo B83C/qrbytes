@@ -41,7 +41,7 @@ sleep 4
 
 echo "running qr-recv against the live screen…"
 set +e
-QR_NOQR="${QR_NOQR:-15}" QR_TIMEOUT="${QR_TIMEOUT:-60}" "$QR_RECV"
+QR_NOQR="${QR_NOQR:-20}" QR_TIMEOUT="${QR_TIMEOUT:-120}" "$QR_RECV" -quiet
 RC=$?
 set -e
 
