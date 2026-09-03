@@ -17,9 +17,9 @@ import (
 )
 
 const (
-	quiet       = 2 // quiet-zone modules around each code (spec minimum is 4; 2 is fine on-screen)
-	gutterCells = 2 // blank module-columns between codes in a row
-	gutterRows  = 1 // blank text-rows between code rows
+	quiet       = 4 // quiet-zone modules around each code (QR spec minimum)
+	gutterCells = 2 // extra blank columns between codes in a row
+	gutterRows  = 1 // extra blank text-rows between code rows
 )
 
 // grid is a dark-module matrix including its quiet border.

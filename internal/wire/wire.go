@@ -26,7 +26,7 @@ import (
 
 // DefaultChunkSize is the compressed bytes per data frame when the sender does
 // not override it. Smaller = lower QR version = fits a smaller terminal.
-const DefaultChunkSize = 50
+const DefaultChunkSize = 128
 
 const (
 	kindHeader = 'H'
@@ -43,6 +43,7 @@ type Header struct {
 	TotalChunks int
 	OrigLen     int // uncompressed length
 	CompLen     int // compressed length
+	Cycle       int // sender's loop counter — increments each full pass
 }
 
 // Data is one chunk of the compressed payload (all chunks equal length; the
@@ -82,14 +83,21 @@ func (s Stream) NumChunks() int {
 
 func (s Stream) frameLen() int { return dataHdr + s.chunkSize }
 
-// Header renders the header frame as base64 QR text.
-func (s Stream) Header(origLen int) string {
-	buf := make([]byte, s.frameLen()) // zero-padded to match data frames
+const headerFixed = 21 // kind + 5 uint32
+
+// Header renders the header frame for the given cycle as base64 QR text.
+func (s Stream) Header(origLen, cycle int) string {
+	n := s.frameLen()
+	if n < headerFixed {
+		n = headerFixed
+	}
+	buf := make([]byte, n) // zero-padded to match data frames
 	buf[0] = kindHeader
 	binary.BigEndian.PutUint32(buf[1:], s.ID)
 	binary.BigEndian.PutUint32(buf[5:], uint32(s.NumChunks()))
 	binary.BigEndian.PutUint32(buf[9:], uint32(origLen))
 	binary.BigEndian.PutUint32(buf[13:], uint32(len(s.comp)))
+	binary.BigEndian.PutUint32(buf[17:], uint32(cycle))
 	return b64.EncodeToString(buf)
 }
 
@@ -128,7 +136,7 @@ func Decode(text string) (Frame, error) {
 	}
 	switch raw[0] {
 	case kindHeader:
-		if len(raw) < 17 {
+		if len(raw) < headerFixed {
 			return Frame{}, ErrNotFrame
 		}
 		return Frame{H: &Header{
@@ -136,6 +144,7 @@ func Decode(text string) (Frame, error) {
 			TotalChunks: int(binary.BigEndian.Uint32(raw[5:])),
 			OrigLen:     int(binary.BigEndian.Uint32(raw[9:])),
 			CompLen:     int(binary.BigEndian.Uint32(raw[13:])),
+			Cycle:       int(binary.BigEndian.Uint32(raw[17:])),
 		}}, nil
 	case kindData:
 		return Frame{D: &Data{

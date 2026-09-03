@@ -14,7 +14,7 @@ func TestRoundTrip(t *testing.T) {
 			s := NewStream(comp, cs)
 			total := s.NumChunks()
 
-			hf, err := Decode(s.Header(n * 2))
+			hf, err := Decode(s.Header(n*2, 0))
 			if err != nil || hf.H == nil {
 				t.Fatalf("cs=%d n=%d header decode: %v", cs, n, err)
 			}
@@ -50,7 +50,7 @@ func TestUniformFrameSize(t *testing.T) {
 	rand.Read(comp)
 	s := NewStream(comp, 200)
 	want := len(s.Data(0))
-	if got := len(s.Header(1234)); got != want {
+	if got := len(s.Header(1234, 0)); got != want {
 		t.Fatalf("header text len %d, data text len %d — must match to avoid zoom", got, want)
 	}
 	for seq := 0; seq < s.NumChunks(); seq++ {

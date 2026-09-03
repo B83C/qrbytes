@@ -45,7 +45,7 @@ func onScreen(frame image.Image, w, h, ox, oy int) image.Image {
 func buildFrames(raw []byte) (uint32, int, []string) {
 	s := wire.NewStream(payload.Compress(raw), 0)
 	total := s.NumChunks()
-	texts := []string{s.Header(len(raw))}
+	texts := []string{s.Header(len(raw), 0)}
 	for seq := 0; seq < total; seq++ {
 		texts = append(texts, s.Data(seq))
 	}

@@ -35,8 +35,8 @@ type opts struct {
 	noqr     time.Duration
 	timeout  time.Duration
 	interval time.Duration
+	give     time.Duration
 	cycles   int
-	stall    int
 	outputs  []string
 }
 
@@ -44,10 +44,10 @@ func main() {
 	var o opts
 	var outCSV string
 	flag.DurationVar(&o.noqr, "noqr", envDur("QR_NOQR", 8*time.Second), "give up this fast if no QR is on screen at all")
-	flag.DurationVar(&o.timeout, "timeout", envDur("QR_TIMEOUT", 90*time.Second), "hard cap once a stream is being received")
+	flag.DurationVar(&o.timeout, "timeout", envDur("QR_TIMEOUT", 120*time.Second), "hard cap once a stream is being received")
 	flag.DurationVar(&o.interval, "interval", envDur("QR_INTERVAL", 150*time.Millisecond), "screen-grab period")
-	flag.IntVar(&o.cycles, "cycles", envInt("QR_MAX_CYCLES", 3), "give up after this many sender cycles with chunks missing")
-	flag.IntVar(&o.stall, "stall", envInt("QR_STALL", 60), "give up after this many grabs with no new chunk")
+	flag.DurationVar(&o.give, "give-up", envDur("QR_GIVEUP", 20*time.Second), "fail if no new chunk arrives for this long")
+	flag.IntVar(&o.cycles, "cycles", envInt("QR_MAX_CYCLES", 4), "fail once the sender has looped this many times with chunks still missing")
 	flag.StringVar(&outCSV, "output", os.Getenv("QR_OUTPUT"), "comma-separated monitor names to grab (default: all)")
 	flag.Parse()
 	if outCSV != "" {
@@ -70,8 +70,8 @@ func main() {
 }
 
 func run(ctx context.Context, o opts) error {
-	sys.Notify("scanning screen for a QR stream…", "photo_camera", 3000)
-	logf("scanning · no-qr %s · timeout %s · max %d cycles", o.noqr, o.timeout, o.cycles)
+	logf("scanning · no-qr %s · timeout %s · give-up %s · max %d sender cycles",
+		o.noqr, o.timeout, o.give, o.cycles)
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -117,6 +117,7 @@ func run(ctx context.Context, o opts) error {
 
 	c := collector.New()
 	start := time.Now()
+	lastProgress := time.Now()
 	stall := 0
 	notifiedStream := false
 
@@ -156,10 +157,9 @@ func run(ctx context.Context, o opts) error {
 			}
 		}
 
-		if c.Locked() && !notifiedStream {
+		if c.HaveHeader() && !notifiedStream {
 			notifiedStream = true
 			logf("stream %08x — %d chunks, %d bytes", c.StreamID, c.Total, c.OrigLen)
-			sys.Notify(fmt.Sprintf("receiving: %d frames, %d bytes", c.Total, c.OrigLen), "photo_camera", 3000)
 		}
 
 		if c.Complete() {
@@ -168,15 +168,19 @@ func run(ctx context.Context, o opts) error {
 
 		if got > 0 {
 			stall = 0
+			lastProgress = time.Now()
 		} else {
 			stall++
 		}
 		if c.Locked() {
-			if c.Cycles >= o.cycles && !c.Complete() {
-				return incompleteErr(fmt.Sprintf("incomplete after %d cycles", c.Cycles), c)
+			// the sender has looped enough and we're still short
+			if c.HaveHeader() && c.SenderCycle >= o.cycles {
+				return incompleteErr(fmt.Sprintf("sender looped %d× and %d/%d chunks still missing",
+					c.SenderCycle, c.Total-c.Count(), c.Total), c)
 			}
-			if stall >= o.stall {
-				return incompleteErr(fmt.Sprintf("stalled (no new frame in ~%s)", time.Duration(o.stall)*o.interval), c)
+			// or frames just stopped arriving
+			if time.Since(lastProgress) >= o.give {
+				return incompleteErr(fmt.Sprintf("no new chunk in %s", o.give), c)
 			}
 		}
 	}

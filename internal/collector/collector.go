@@ -14,17 +14,20 @@ type Collector struct {
 	Total    int
 	OrigLen  int
 	CompLen  int
-	Cycles   int // completed sender cycles observed (via seq wrap)
+
+	// SenderCycle is the highest loop counter the sender has reported in a
+	// header frame — the reliable "the sender has looped N times" signal
+	// (seq-order is meaningless once several chunks share one screenshot).
+	SenderCycle int
 
 	locked     bool
 	haveHeader bool
 	chunks     map[int][]byte
-	lastSeq    int
 }
 
 // New returns an empty Collector.
 func New() *Collector {
-	return &Collector{chunks: map[int][]byte{}, lastSeq: -1}
+	return &Collector{chunks: map[int][]byte{}}
 }
 
 // Locked reports whether a stream has been latched.
@@ -42,7 +45,13 @@ func (c *Collector) Offer(f wire.Frame) bool {
 		if !c.locked {
 			c.lock(h.StreamID, h.TotalChunks)
 		}
-		if h.StreamID == c.StreamID && !c.haveHeader {
+		if h.StreamID != c.StreamID {
+			return false
+		}
+		if h.Cycle > c.SenderCycle {
+			c.SenderCycle = h.Cycle
+		}
+		if !c.haveHeader {
 			c.haveHeader = true
 			c.OrigLen = h.OrigLen
 			c.CompLen = h.CompLen
@@ -57,10 +66,6 @@ func (c *Collector) Offer(f wire.Frame) bool {
 		if d.StreamID != c.StreamID {
 			return false // a different stream — ignore
 		}
-		if d.Seq < c.lastSeq {
-			c.Cycles++
-		}
-		c.lastSeq = d.Seq
 		if d.Seq < 0 || d.Seq >= c.Total {
 			return false
 		}

@@ -104,7 +104,7 @@ func TestRenderGridRasterRoundTrip(t *testing.T) {
 	s := wire.NewStream(comp, 0)
 	total := s.NumChunks()
 
-	texts := []string{s.Header(6000)}
+	texts := []string{s.Header(6000, 0)}
 	for seq := 0; seq < total && seq < 4; seq++ {
 		texts = append(texts, s.Data(seq))
 	}

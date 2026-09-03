@@ -14,7 +14,7 @@ func frames(t *testing.T, raw []byte) (uint32, int, []wire.Frame) {
 	s := wire.NewStream(payload.Compress(raw), 0)
 	total := s.NumChunks()
 	var fs []wire.Frame
-	hf, _ := wire.Decode(s.Header(len(raw)))
+	hf, _ := wire.Decode(s.Header(len(raw), 0))
 	fs = append(fs, hf)
 	for seq := 0; seq < total; seq++ {
 		df, _ := wire.Decode(s.Data(seq))
@@ -44,22 +44,21 @@ func TestHappyPath(t *testing.T) {
 	}
 }
 
-func TestCycleCounting(t *testing.T) {
-	raw := make([]byte, 3000)
-	rand.Read(raw)
-	_, _, fs := frames(t, raw)
-	data := fs[1:] // drop header
-
+func TestSenderCycleFromHeader(t *testing.T) {
+	s := wire.NewStream(payload.Compress(make([]byte, 3000)), 0)
 	c := New()
-	c.Offer(fs[0])
-	// three full passes of data frames
-	for pass := 0; pass < 3; pass++ {
-		for _, f := range data {
-			c.Offer(f)
-		}
+	for cyc := 0; cyc <= 5; cyc++ {
+		f, _ := wire.Decode(s.Header(3000, cyc))
+		c.Offer(f)
 	}
-	if c.Cycles != 2 { // wrap happens between passes: 3 passes => 2 wraps
-		t.Fatalf("cycles=%d want 2", c.Cycles)
+	if c.SenderCycle != 5 {
+		t.Fatalf("SenderCycle=%d want 5", c.SenderCycle)
+	}
+	// an out-of-order stale header must not lower it
+	f, _ := wire.Decode(s.Header(3000, 2))
+	c.Offer(f)
+	if c.SenderCycle != 5 {
+		t.Fatalf("SenderCycle regressed to %d", c.SenderCycle)
 	}
 }
 

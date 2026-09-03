@@ -62,13 +62,12 @@ func main() {
 	st := wire.NewStream(comp, *chunk)
 	total := st.NumChunks()
 
-	header := st.Header(len(raw))
 	data := make([]string, total)
 	for seq := 0; seq < total; seq++ {
 		data[seq] = st.Data(seq)
 	}
 
-	modules, err := qrterm.Modules(header)
+	modules, err := qrterm.Modules(st.Header(len(raw), 0))
 	if err != nil {
 		die(err)
 	}
@@ -78,7 +77,7 @@ func main() {
 	}
 	m := model{
 		id: st.ID, total: total, origLen: len(raw), compLen: len(comp), src: src,
-		header: header, data: data, modules: modules,
+		st: st, data: data, modules: modules,
 		maxPer: *maxPer, fixedCols: *fixedCols,
 		cols: 1, perData: 1,
 		delay: *delay, minDelay: *minDelay, step: *step,
@@ -130,7 +129,7 @@ type model struct {
 	id                      uint32
 	total, origLen, compLen int
 	src                     string
-	header                  string
+	st                      wire.Stream
 	data                    []string
 	modules                 int // QR width in modules (same for every frame)
 	maxPer, fixedCols       int // 0 = auto
@@ -210,16 +209,17 @@ func (m *model) relayout() {
 // screen returns the QR texts for the current page and the data-chunk range it
 // covers (first..last-1; first == -1 means "header only").
 func (m model) screen() (texts []string, first, last int) {
+	header := m.st.Header(m.origLen, m.cycle)
 	if m.withHeaderCell {
 		first = m.off
 		last = min(m.off+m.perData, m.total)
-		texts = append(texts, m.header)
+		texts = append(texts, header)
 		texts = append(texts, m.data[first:last]...)
 		return texts, first, last
 	}
 	// lone-QR mode: screen 0 is the header, screen k>0 is data[k-1]
 	if m.off == 0 {
-		return []string{m.header}, -1, -1
+		return []string{header}, -1, -1
 	}
 	i := m.off - 1
 	return []string{m.data[i]}, i, i + 1
