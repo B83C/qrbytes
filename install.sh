@@ -71,9 +71,9 @@ Keybinds:
     "space-q" = ["select_all", ":pipe-to qr-send -float"]
 
   niri   ~/.config/niri/config.kdl     binds { }
-    Mod+Period { spawn "foot" "--app-id=qr-clip" "qr-recv"; }
+    Mod+Period { spawn "qr-recv"; }
 
-  niri   ~/.config/niri/config.kdl     (a floating status window, top-right)
+  niri   ~/.config/niri/config.kdl     (status window, floated top-right)
     window-rule {
         match app-id="qr-clip"
         open-floating true
@@ -81,6 +81,9 @@ Keybinds:
         default-window-height { fixed 220 }
         default-floating-position x=12 y=12 relative-to="top-right"
     }
+
+  qr-recv with no terminal re-execs itself in one (foot/kitty/alacritty/…)
+  with app-id "qr-clip" so the status view shows. Add -nowrap for headless.
 EOF
 
 case ":$PATH:" in

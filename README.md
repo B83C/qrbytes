@@ -123,10 +123,10 @@ Go 1.21+. `CGO_ENABLED=0` — every target is a single static file.
 
 ```kdl
 binds {
-    // run it in a small terminal so the status window shows
-    Mod+Period { spawn "foot" "--app-id=qr-clip" "qr-recv"; }
+    Mod+Period { spawn "qr-recv"; }
 }
 
+// float the status window in the top-right corner
 window-rule {
     match app-id="qr-clip"
     open-floating true
@@ -136,7 +136,10 @@ window-rule {
 }
 ```
 
-(`spawn "qr-recv"` on its own also works — headless, no window.)
+Started without a terminal, `qr-recv` re-execs itself inside one (foot / kitty /
+alacritty / wezterm / ghostty) with app-id `qr-clip`, so the status view is
+visible and the window-rule can place it. `-nowrap` / `QR_NOWRAP` runs it
+headless instead.
 
 **zellij** (optional — sends the clipboard) — `keybinds { normal { } }`
 ```kdl

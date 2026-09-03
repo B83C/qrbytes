@@ -56,6 +56,7 @@ func main() {
 	flag.IntVar(&o.cycles, "cycles", envInt("QR_MAX_CYCLES", 4), "fail once the sender has looped this many times with chunks still missing")
 	flag.StringVar(&outCSV, "output", os.Getenv("QR_OUTPUT"), "comma-separated monitor names to grab (default: all)")
 	flag.StringVar(&o.outDir, "out", ".", "directory to extract into when the sender used -dir")
+	flag.BoolVar(&nowrap, "nowrap", false, "don't re-exec in a terminal for the status view (run headless)")
 	flag.Parse()
 	if outCSV != "" {
 		o.outputs = strings.Split(outCSV, ",")
@@ -63,6 +64,12 @@ func main() {
 
 	if err := screencap.Available(); err != nil {
 		fail(err.Error())
+	}
+
+	// no terminal (niri keybind)? re-exec inside a small one so the status
+	// view shows. QR_NOWRAP / -nowrap keeps it headless.
+	if os.Getenv("QR_NOWRAP") == "" && !nowrap {
+		relaunchInTerminal()
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -276,6 +283,7 @@ func fail(msg string) {
 }
 
 var logQuiet bool // set while the status UI owns the screen
+var nowrap bool
 
 func logf(format string, a ...any) {
 	if logQuiet {
