@@ -43,14 +43,13 @@ func onScreen(frame image.Image, w, h, ox, oy int) image.Image {
 }
 
 func buildFrames(raw []byte) (uint32, int, []string) {
-	comp := payload.Compress(raw)
-	id := wire.StreamID(comp)
-	total := wire.NumChunks(len(comp))
-	texts := []string{wire.EncodeHeader(wire.Header{StreamID: id, TotalChunks: total, OrigLen: len(raw), CompLen: len(comp)})}
+	s := wire.NewStream(payload.Compress(raw), 0)
+	total := s.NumChunks()
+	texts := []string{s.Header(len(raw))}
 	for seq := 0; seq < total; seq++ {
-		texts = append(texts, wire.EncodeData(id, seq, comp))
+		texts = append(texts, s.Data(seq))
 	}
-	return id, total, texts
+	return s.ID, total, texts
 }
 
 func TestScreenPipeline(t *testing.T) {
@@ -89,7 +88,7 @@ func TestScreenPipeline(t *testing.T) {
 
 // several frame QRs tiled on one screenshot — the grid path
 func TestScreenPipelineGrid(t *testing.T) {
-	raw := make([]byte, 9000)
+	raw := make([]byte, 5000)
 	rand.Read(raw)
 	_, total, texts := buildFrames(raw)
 

@@ -1,8 +1,13 @@
-// Package qrterm renders QR codes as quarter-block terminal art and decodes every
+// Package qrterm renders QR codes as half-block terminal art and decodes every
 // QR code present in an image.
+//
+// Half blocks (▀) put one QR module per character column and two per row. A
+// terminal cell is roughly 1×2, so each module ends up square — which QR
+// decoders require. (Quarter blocks would pack tighter but distort the grid.)
 package qrterm
 
 import (
+	"fmt"
 	"image"
 	"strings"
 
@@ -24,7 +29,7 @@ type grid struct {
 }
 
 func encode(text string) (grid, error) {
-	q, err := qrgen.New(text, qrgen.Medium)
+	q, err := qrgen.New(text, qrgen.Low)
 	if err != nil {
 		return grid{}, err
 	}
@@ -44,7 +49,7 @@ func encode(text string) (grid, error) {
 	}, nil
 }
 
-// Render encodes one text as one quarter-block QR (no grid).
+// Render encodes one text as a single half-block QR (no grid).
 func Render(text string) (string, error) { return RenderGrid([]string{text}, 1) }
 
 // Modules returns the QR width in modules (including the quiet border) for text.
@@ -57,16 +62,16 @@ func Modules(text string) (int, error) {
 	return g.n, nil
 }
 
-// cellChars is the on-screen size (characters, square) of a QR that is `modules`
-// wide, rendered with quarter blocks (2x2 modules per character).
-func cellChars(modules int) int { return (modules + 1) / 2 }
+// cellCols / cellRows are a QR's on-screen size in characters: half blocks are
+// one module wide and two module rows tall.
+func cellCols(modules int) int { return modules }
+func cellRows(modules int) int { return (modules + 1) / 2 }
 
 // GridFit reports how many QR cells fit in a terminal of availCols × availRows
 // character cells, given the QR module size.
 func GridFit(modules, availCols, availRows int) (cols, rows int) {
-	c := cellChars(modules)
-	cols = (availCols + gutterCells) / (c + gutterCells)
-	rows = (availRows + gutterRows) / (c + gutterRows)
+	cols = (availCols + gutterCells) / (cellCols(modules) + gutterCells)
+	rows = (availRows + gutterRows) / (cellRows(modules) + gutterRows)
 	if cols < 1 {
 		cols = 1
 	}
@@ -76,19 +81,18 @@ func GridFit(modules, availCols, availRows int) (cols, rows int) {
 	return cols, rows
 }
 
-// quarter maps a 4-bit quadrant mask (1=TL 2=TR 4=BL 8=BR, bit set = dark) to
-// the Unicode block glyph that fills those quadrants. Rendered black-on-white,
-// so one character carries a 2x2 block of QR modules.
-var quarter = [16]string{
-	" ", "▘", "▝", "▀",
-	"▖", "▌", "▞", "▛",
-	"▗", "▚", "▐", "▜",
-	"▄", "▙", "▟", "█",
+// Span returns the exact character width and line height RenderGrid produces for
+// a cols×rows grid of `modules`-wide QR codes (a trailing gutter row included).
+func Span(modules, cols, rows int) (w, h int) {
+	w = cols*cellCols(modules) + (cols-1)*gutterCells
+	h = rows*cellRows(modules) + rows*gutterRows
+	return w, h
 }
 
 // RenderGrid lays out texts in a row-major grid `cols` wide. Every cell is the
 // same-size QR (all wire frames are equal length); cells are separated by a
-// white gutter so a screenshot decoder sees them as distinct codes.
+// white gutter so a screenshot decoder sees them as distinct codes. Each cell
+// is drawn with ▀ — foreground = top module, background = bottom module.
 func RenderGrid(texts []string, cols int) (string, error) {
 	if cols < 1 {
 		cols = 1
@@ -105,44 +109,44 @@ func RenderGrid(texts []string, cols int) (string, error) {
 			maxN = g.n
 		}
 	}
-	rowChars := cellChars(maxN)
 	gutter := strings.Repeat(" ", gutterCells)
+	rows := cellRows(maxN)
 
 	var b strings.Builder
-	b.WriteString("\x1b[30;107m") // black on white for the whole block
 	for base := 0; base < len(gs); base += cols {
 		line := gs[base:min(base+cols, len(gs))]
-		for cy := 0; cy < rowChars; cy++ {
+		for cy := 0; cy < rows; cy++ {
 			y := cy * 2
+			prevFG, prevBG := -1, -1
 			for ci, g := range line {
 				if ci > 0 {
+					if prevBG != 107 || prevFG != 97 {
+						b.WriteString("\x1b[97;107m")
+						prevFG, prevBG = 97, 107
+					}
 					b.WriteString(gutter)
 				}
-				for cx := 0; cx < rowChars; cx++ {
-					x := cx * 2
-					mask := 0
+				for x := 0; x < maxN; x++ {
+					fg, bg := 97, 107 // bright white
 					if dark(g, x, y) {
-						mask |= 1
-					}
-					if dark(g, x+1, y) {
-						mask |= 2
+						fg = 30 // black top module
 					}
 					if dark(g, x, y+1) {
-						mask |= 4
+						bg = 40 // black bottom module
 					}
-					if dark(g, x+1, y+1) {
-						mask |= 8
+					if fg != prevFG || bg != prevBG {
+						fmt.Fprintf(&b, "\x1b[%d;%dm", fg, bg)
+						prevFG, prevBG = fg, bg
 					}
-					b.WriteString(quarter[mask])
+					b.WriteString("▀")
 				}
 			}
-			b.WriteByte('\n')
+			b.WriteString("\x1b[0m\n")
 		}
 		for k := 0; k < gutterRows; k++ {
 			b.WriteByte('\n')
 		}
 	}
-	b.WriteString("\x1b[0m")
 	return b.String(), nil
 }
 

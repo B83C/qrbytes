@@ -24,30 +24,29 @@ import (
 	"hash/crc32"
 )
 
-// ChunkSize is the compressed bytes carried per data frame. Small keeps each QR
-// low-version so many fit on one screen and survive a screenshot.
-const ChunkSize = 256
+// DefaultChunkSize is the compressed bytes per data frame when the sender does
+// not override it. Smaller = lower QR version = fits a smaller terminal.
+const DefaultChunkSize = 50
 
 const (
 	kindHeader = 'H'
 	kindData   = 'D'
-
-	dataHdr  = 13 // 'D' + 3 uint32
-	frameLen = dataHdr + ChunkSize
+	dataHdr    = 13 // kind byte + 3 uint32
 )
 
 var b64 = base64.StdEncoding
 
-// Header describes a stream.
+// Header describes a stream. CompLen is all the receiver needs to trim the
+// zero-padding off the last chunk after reassembly.
 type Header struct {
 	StreamID    uint32
 	TotalChunks int
 	OrigLen     int // uncompressed length
-	CompLen     int // compressed length (payload is padded past this)
+	CompLen     int // compressed length
 }
 
-// Data is one chunk of the compressed payload (always ChunkSize bytes; the final
-// chunk is zero-padded).
+// Data is one chunk of the compressed payload (all chunks equal length; the
+// final one is zero-padded).
 type Data struct {
 	StreamID    uint32
 	Seq         int
@@ -58,41 +57,56 @@ type Data struct {
 // StreamID returns the id for a compressed payload.
 func StreamID(compressed []byte) uint32 { return crc32.ChecksumIEEE(compressed) }
 
-// NumChunks reports how many data frames a compressed payload of n bytes needs.
-func NumChunks(n int) int {
-	if n <= 0 {
-		return 1
-	}
-	return (n + ChunkSize - 1) / ChunkSize
+// Stream encodes one compressed payload into frames of a chosen chunk size.
+type Stream struct {
+	ID        uint32
+	comp      []byte
+	chunkSize int
 }
 
-// EncodeHeader renders a header frame as base64 QR text.
-func EncodeHeader(h Header) string {
-	buf := make([]byte, frameLen) // zero-padded
+// NewStream prepares comp for framing. chunkSize <= 0 uses DefaultChunkSize.
+func NewStream(comp []byte, chunkSize int) Stream {
+	if chunkSize <= 0 {
+		chunkSize = DefaultChunkSize
+	}
+	return Stream{ID: StreamID(comp), comp: comp, chunkSize: chunkSize}
+}
+
+// NumChunks is how many data frames the stream needs.
+func (s Stream) NumChunks() int {
+	if len(s.comp) <= 0 {
+		return 1
+	}
+	return (len(s.comp) + s.chunkSize - 1) / s.chunkSize
+}
+
+func (s Stream) frameLen() int { return dataHdr + s.chunkSize }
+
+// Header renders the header frame as base64 QR text.
+func (s Stream) Header(origLen int) string {
+	buf := make([]byte, s.frameLen()) // zero-padded to match data frames
 	buf[0] = kindHeader
-	binary.BigEndian.PutUint32(buf[1:], h.StreamID)
-	binary.BigEndian.PutUint32(buf[5:], uint32(h.TotalChunks))
-	binary.BigEndian.PutUint32(buf[9:], uint32(h.OrigLen))
-	binary.BigEndian.PutUint32(buf[13:], uint32(h.CompLen))
+	binary.BigEndian.PutUint32(buf[1:], s.ID)
+	binary.BigEndian.PutUint32(buf[5:], uint32(s.NumChunks()))
+	binary.BigEndian.PutUint32(buf[9:], uint32(origLen))
+	binary.BigEndian.PutUint32(buf[13:], uint32(len(s.comp)))
 	return b64.EncodeToString(buf)
 }
 
-// EncodeData renders data frame seq (0-based) of compressed as base64 QR text.
-func EncodeData(streamID uint32, seq int, compressed []byte) string {
-	total := NumChunks(len(compressed))
-	start := seq * ChunkSize
-	end := start + ChunkSize
-	if end > len(compressed) {
-		end = len(compressed)
+// Data renders data frame seq (0-based) as base64 QR text.
+func (s Stream) Data(seq int) string {
+	start := seq * s.chunkSize
+	end := start + s.chunkSize
+	if end > len(s.comp) {
+		end = len(s.comp)
 	}
-
-	buf := make([]byte, frameLen) // zero-padded tail for the last chunk
+	buf := make([]byte, s.frameLen()) // zero-padded tail for the last chunk
 	buf[0] = kindData
-	binary.BigEndian.PutUint32(buf[1:], streamID)
+	binary.BigEndian.PutUint32(buf[1:], s.ID)
 	binary.BigEndian.PutUint32(buf[5:], uint32(seq))
-	binary.BigEndian.PutUint32(buf[9:], uint32(total))
-	if start < len(compressed) {
-		copy(buf[dataHdr:], compressed[start:end])
+	binary.BigEndian.PutUint32(buf[9:], uint32(s.NumChunks()))
+	if start < len(s.comp) {
+		copy(buf[dataHdr:], s.comp[start:end])
 	}
 	return b64.EncodeToString(buf)
 }
@@ -124,15 +138,11 @@ func Decode(text string) (Frame, error) {
 			CompLen:     int(binary.BigEndian.Uint32(raw[13:])),
 		}}, nil
 	case kindData:
-		chunk := raw[dataHdr:]
-		if len(chunk) > ChunkSize {
-			chunk = chunk[:ChunkSize]
-		}
 		return Frame{D: &Data{
 			StreamID:    binary.BigEndian.Uint32(raw[1:]),
 			Seq:         int(binary.BigEndian.Uint32(raw[5:])),
 			TotalChunks: int(binary.BigEndian.Uint32(raw[9:])),
-			Chunk:       chunk,
+			Chunk:       raw[dataHdr:], // whatever chunk size the sender chose
 		}}, nil
 	default:
 		return Frame{}, ErrNotFrame

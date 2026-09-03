@@ -7,55 +7,54 @@ import (
 )
 
 func TestRoundTrip(t *testing.T) {
-	for _, n := range []int{0, 1, ChunkSize - 1, ChunkSize, ChunkSize + 1, 5000, 20000} {
-		payload := make([]byte, n)
-		rand.Read(payload)
-		id := StreamID(payload)
-		total := NumChunks(len(payload))
+	for _, cs := range []int{80, DefaultChunkSize, 400} {
+		for _, n := range []int{0, 1, cs - 1, cs, cs + 1, 5000, 20000} {
+			comp := make([]byte, n)
+			rand.Read(comp)
+			s := NewStream(comp, cs)
+			total := s.NumChunks()
 
-		hf, err := Decode(EncodeHeader(Header{id, total, n, len(payload)}))
-		if err != nil || hf.H == nil {
-			t.Fatalf("n=%d header decode: %v", n, err)
-		}
-		if hf.H.StreamID != id || hf.H.TotalChunks != total || hf.H.OrigLen != n || hf.H.CompLen != len(payload) {
-			t.Fatalf("n=%d header mismatch: %+v", n, hf.H)
-		}
+			hf, err := Decode(s.Header(n * 2))
+			if err != nil || hf.H == nil {
+				t.Fatalf("cs=%d n=%d header decode: %v", cs, n, err)
+			}
+			if hf.H.StreamID != s.ID || hf.H.TotalChunks != total || hf.H.OrigLen != n*2 || hf.H.CompLen != n {
+				t.Fatalf("cs=%d n=%d header mismatch: %+v", cs, n, hf.H)
+			}
 
-		chunks := map[int][]byte{}
-		for seq := 0; seq < total; seq++ {
-			df, err := Decode(EncodeData(id, seq, payload))
-			if err != nil || df.D == nil {
-				t.Fatalf("n=%d seq=%d decode: %v", n, seq, err)
+			chunks := map[int][]byte{}
+			for seq := 0; seq < total; seq++ {
+				df, err := Decode(s.Data(seq))
+				if err != nil || df.D == nil {
+					t.Fatalf("cs=%d n=%d seq=%d decode: %v", cs, n, seq, err)
+				}
+				if df.D.StreamID != s.ID || df.D.Seq != seq || df.D.TotalChunks != total {
+					t.Fatalf("cs=%d n=%d seq=%d meta mismatch: %+v", cs, n, seq, df.D)
+				}
+				chunks[seq] = append([]byte(nil), df.D.Chunk...)
 			}
-			if df.D.StreamID != id || df.D.Seq != seq || df.D.TotalChunks != total {
-				t.Fatalf("n=%d seq=%d meta mismatch: %+v", n, seq, df.D)
+			got, missing := Reassemble(chunks, total)
+			if len(missing) != 0 {
+				t.Fatalf("cs=%d n=%d missing %v", cs, n, missing)
 			}
-			if len(df.D.Chunk) != ChunkSize {
-				t.Fatalf("n=%d seq=%d chunk len %d want %d", n, seq, len(df.D.Chunk), ChunkSize)
+			got = got[:hf.H.CompLen]
+			if !bytes.Equal(got, comp) {
+				t.Fatalf("cs=%d n=%d payload mismatch (%d vs %d)", cs, n, len(got), len(comp))
 			}
-			chunks[seq] = append([]byte(nil), df.D.Chunk...)
-		}
-		got, missing := Reassemble(chunks, total)
-		if len(missing) != 0 {
-			t.Fatalf("n=%d missing %v", n, missing)
-		}
-		got = got[:hf.H.CompLen]
-		if !bytes.Equal(got, payload) {
-			t.Fatalf("n=%d payload mismatch (%d vs %d)", n, len(got), len(payload))
 		}
 	}
 }
 
 func TestUniformFrameSize(t *testing.T) {
-	p := make([]byte, 4000)
-	rand.Read(p)
-	id := StreamID(p)
-	want := len(EncodeData(id, 0, p))
-	if got := len(EncodeHeader(Header{id, NumChunks(len(p)), len(p), len(p)})); got != want {
+	comp := make([]byte, 4000)
+	rand.Read(comp)
+	s := NewStream(comp, 200)
+	want := len(s.Data(0))
+	if got := len(s.Header(1234)); got != want {
 		t.Fatalf("header text len %d, data text len %d — must match to avoid zoom", got, want)
 	}
-	for seq := 0; seq < NumChunks(len(p)); seq++ {
-		if got := len(EncodeData(id, seq, p)); got != want {
+	for seq := 0; seq < s.NumChunks(); seq++ {
+		if got := len(s.Data(seq)); got != want {
 			t.Fatalf("seq %d text len %d want %d", seq, got, want)
 		}
 	}

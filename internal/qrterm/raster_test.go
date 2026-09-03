@@ -3,81 +3,95 @@ package qrterm
 import (
 	"image"
 	"image/color"
+	"regexp"
 	"strings"
+	"unicode/utf8"
 	"testing"
 
 	"qr-clip/internal/wire"
 )
 
-// glyphMask reverses the `quarter` table: block glyph -> 4-bit quadrant mask.
-var glyphMask = func() map[rune]int {
-	m := map[rune]int{}
-	for mask, g := range quarter {
-		m[[]rune(g)[0]] = mask
-	}
-	return m
-}()
+var sgrRe = regexp.MustCompile(`\x1b\[([0-9;]*)m`)
 
-// rasterize turns RenderGrid's ANSI output back into a black/white image, the
-// way a terminal + screenshot would. cell = pixels per character.
+// rasterize turns RenderGrid's half-block ANSI output back into a black/white
+// image, the way a terminal + screenshot would. `cell` is pixels per character
+// column; rows are 2*cell tall so modules come out square.
 func rasterize(ansi string, cell int) image.Image {
-	// drop CSI escape sequences
-	var clean strings.Builder
-	for i := 0; i < len(ansi); i++ {
-		if ansi[i] == 0x1b && i+1 < len(ansi) && ansi[i+1] == '[' {
-			j := i + 2
-			for j < len(ansi) && !(ansi[j] >= '@' && ansi[j] <= '~') {
-				j++
+	type px struct{ top, bot bool } // true = dark
+	var lines [][]px
+	fg, bg := false, false // current SGR: dark?
+
+	for _, raw := range strings.Split(ansi, "\n") {
+		var row []px
+		i := 0
+		for i < len(raw) {
+			if loc := sgrRe.FindStringIndex(raw[i:]); loc != nil && loc[0] == 0 {
+				for _, p := range strings.Split(sgrRe.FindStringSubmatch(raw[i:])[1], ";") {
+					switch p {
+					case "30", "40":
+						if p == "30" {
+							fg = true
+						} else {
+							bg = true
+						}
+					case "97", "107", "0", "":
+						if p == "97" || p == "0" || p == "" {
+							fg = false
+						}
+						if p == "107" || p == "0" || p == "" {
+							bg = false
+						}
+					}
+				}
+				i += loc[1]
+				continue
 			}
-			i = j
-			continue
+			r, sz := utf8.DecodeRuneInString(raw[i:])
+			i += sz
+			switch r {
+			case '▀':
+				row = append(row, px{fg, bg})
+			case ' ':
+				row = append(row, px{false, false})
+			default:
+				row = append(row, px{false, false})
+			}
 		}
-		clean.WriteByte(ansi[i])
+		lines = append(lines, row)
 	}
-	lines := strings.Split(strings.TrimRight(clean.String(), "\n"), "\n")
+
 	w := 0
-	for _, ln := range lines {
-		if n := len([]rune(ln)); n > w {
-			w = n
+	for _, r := range lines {
+		if len(r) > w {
+			w = len(r)
 		}
 	}
 	h := len(lines)
-	img := image.NewGray(image.Rect(0, 0, w*cell, h*cell))
-	// white background
+	img := image.NewGray(image.Rect(0, 0, w*cell, h*2*cell))
 	for i := range img.Pix {
 		img.Pix[i] = 255
 	}
-	half := cell / 2
-	for ly, ln := range lines {
-		for lx, r := range []rune(ln) {
-			mask, ok := glyphMask[r]
-			if !ok { // treat unknown (e.g. space already mapped) as blank
-				continue
+	fillRect := func(x0, y0, x1, y1 int) {
+		for y := y0; y < y1; y++ {
+			for x := x0; x < x1; x++ {
+				img.SetGray(x, y, color.Gray{Y: 0})
 			}
-			ox, oy := lx*cell, ly*cell
-			paint := func(qx, qy, qw, qh int) {
-				for y := oy + qy; y < oy+qy+qh; y++ {
-					for x := ox + qx; x < ox+qx+qw; x++ {
-						img.SetGray(x, y, color.Gray{Y: 0})
-					}
-				}
+		}
+	}
+	for ly, row := range lines {
+		for lx, p := range row {
+			ox, oy := lx*cell, ly*2*cell
+			if p.top {
+				fillRect(ox, oy, ox+cell, oy+cell)
 			}
-			if mask&1 != 0 {
-				paint(0, 0, half, half)
-			}
-			if mask&2 != 0 {
-				paint(half, 0, cell-half, half)
-			}
-			if mask&4 != 0 {
-				paint(0, half, half, cell-half)
-			}
-			if mask&8 != 0 {
-				paint(half, half, cell-half, cell-half)
+			if p.bot {
+				fillRect(ox, oy+cell, ox+cell, oy+2*cell)
 			}
 		}
 	}
 	return img
 }
+
 
 // The end-to-end renderer test the raw-raster integration tests skip: encode
 // real wire frames, render the grid, rasterize it as a screenshot would, and
@@ -87,29 +101,27 @@ func TestRenderGridRasterRoundTrip(t *testing.T) {
 	for i := range comp {
 		comp[i] = byte(i*7 + 3)
 	}
-	id := wire.StreamID(comp)
-	total := wire.NumChunks(len(comp))
+	s := wire.NewStream(comp, 0)
+	total := s.NumChunks()
 
-	texts := []string{wire.EncodeHeader(wire.Header{StreamID: id, TotalChunks: total, OrigLen: 6000, CompLen: len(comp)})}
-	for seq := 0; seq < total && seq < 5; seq++ {
-		texts = append(texts, wire.EncodeData(id, seq, comp))
+	texts := []string{s.Header(6000)}
+	for seq := 0; seq < total && seq < 4; seq++ {
+		texts = append(texts, s.Data(seq))
 	}
 
 	ansi, err := RenderGrid(texts, 3)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, cell := range []int{8, 10} {
+	for _, cell := range []int{3, 4, 6} {
 		img := rasterize(ansi, cell)
-		got := DecodeAll(img, false)
 		set := map[string]bool{}
-		for _, g := range got {
+		for _, g := range DecodeAll(img, false) {
 			set[g] = true
 		}
 		for i, want := range texts {
 			if !set[want] {
-				t.Fatalf("cell=%d: frame %d/%d not decoded from rendered grid (got %d/%d)",
-					cell, i, len(texts), len(got), len(texts))
+				t.Fatalf("cell=%d: frame %d/%d not decoded from rendered grid", cell, i, len(texts))
 			}
 		}
 	}
@@ -120,12 +132,12 @@ func TestRenderGridSingleCellScans(t *testing.T) {
 	for i := range comp {
 		comp[i] = byte(i)
 	}
-	txt := wire.EncodeData(wire.StreamID(comp), 0, comp)
+	txt := wire.NewStream(comp, 0).Data(0)
 	ansi, err := Render(txt)
 	if err != nil {
 		t.Fatal(err)
 	}
-	img := rasterize(ansi, 8)
+	img := rasterize(ansi, 4)
 	got := DecodeAll(img, false)
 	if len(got) != 1 || got[0] != txt {
 		t.Fatalf("got %d results, want the one frame back", len(got))

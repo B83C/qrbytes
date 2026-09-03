@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"strings"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -27,17 +28,15 @@ import (
 	"qr-clip/internal/wire"
 )
 
-const (
-	minDelay     = 200 * time.Millisecond
-	defaultDelay = 1200 * time.Millisecond
-	stepDelay    = 200 * time.Millisecond
-)
-
 func main() {
 	float := flag.Bool("float", false, "relaunch in a zellij floating pane (reads input first)")
 	maxPer := flag.Int("per", 0, "cap QR codes per screen (0 = as many as the terminal fits)")
 	fixedCols := flag.Int("cols", 0, "force QR codes per row (0 = auto)")
 	file := flag.String("file", "", "read the payload from this file")
+	delay := flag.Duration("delay", 1200*time.Millisecond, "time each screen of QR codes is shown")
+	minDelay := flag.Duration("min-delay", 150*time.Millisecond, "floor for the +/- speed keys")
+	step := flag.Duration("step", 150*time.Millisecond, "+/- key increment")
+	chunk := flag.Int("chunk", wire.DefaultChunkSize, "compressed bytes per QR (smaller = smaller QR, more frames)")
 	flag.Parse()
 
 	args := flag.Args()
@@ -60,15 +59,13 @@ func main() {
 	}
 
 	comp := payload.Compress(raw)
-	id := wire.StreamID(comp)
-	total := wire.NumChunks(len(comp))
+	st := wire.NewStream(comp, *chunk)
+	total := st.NumChunks()
 
-	header := wire.EncodeHeader(wire.Header{
-		StreamID: id, TotalChunks: total, OrigLen: len(raw), CompLen: len(comp),
-	})
+	header := st.Header(len(raw))
 	data := make([]string, total)
 	for seq := 0; seq < total; seq++ {
-		data[seq] = wire.EncodeData(id, seq, comp)
+		data[seq] = st.Data(seq)
 	}
 
 	modules, err := qrterm.Modules(header)
@@ -76,11 +73,15 @@ func main() {
 		die(err)
 	}
 
+	if *delay < *minDelay {
+		*delay = *minDelay
+	}
 	m := model{
-		id: id, total: total, origLen: len(raw), compLen: len(comp), src: src,
+		id: st.ID, total: total, origLen: len(raw), compLen: len(comp), src: src,
 		header: header, data: data, modules: modules,
 		maxPer: *maxPer, fixedCols: *fixedCols,
-		cols: 1, perData: 1, delay: defaultDelay,
+		cols: 1, perData: 1,
+		delay: *delay, minDelay: *minDelay, step: *step,
 	}
 	if _, err := tea.NewProgram(m, tea.WithAltScreen()).Run(); err != nil {
 		die(err)
@@ -133,55 +134,112 @@ type model struct {
 	data                    []string
 	modules                 int // QR width in modules (same for every frame)
 	maxPer, fixedCols       int // 0 = auto
-	perData, cols           int // current layout: cells/screen (minus header), cols
+	perData, cols           int // current layout: data cells/screen, cols
+	withHeaderCell          bool
+	fit                     int // 0 = grid fits, 1 = only a lone QR fits, 2 = nothing fits
 	off, cycle              int // off = index of the first data chunk shown
-	delay                   time.Duration
+	delay, minDelay, step   time.Duration
 	paused                  bool
 	gen                     int // invalidates stale ticks after a delay change / pause
 	w, h                    int
 }
 
-// relayout recomputes cols/perData to fill a w×h terminal.
-func (m *model) relayout() {
-	const headerRows = 3 // title + sub + blank
-	availRows := m.h - headerRows
-	if availRows < 1 {
-		availRows = 1
-	}
-	cols, rows := qrterm.GridFit(m.modules, m.w, availRows)
-	if m.fixedCols > 0 {
-		cols = m.fixedCols
-	}
-	per := cols*rows - 1 // one cell is the header
+func clampPer(per, maxPer, total int) int {
 	if per < 1 {
 		per = 1
 	}
-	if m.maxPer > 0 && per > m.maxPer-1 {
-		per = m.maxPer - 1
-		if per < 1 {
-			per = 1
+	if maxPer > 0 && per > maxPer-1 {
+		per = maxPer - 1
+	}
+	if per < 1 {
+		per = 1
+	}
+	if per > total {
+		per = total
+	}
+	return per
+}
+
+// relayout recomputes the layout so View never overflows the w×h terminal.
+// Margins are deliberately generous: terminals under-report usable rows often
+// enough (tab bars, fractional scaling, late SIGWINCH) that a tight fit clips.
+func (m *model) relayout() {
+	qw, qh := m.modules, (m.modules+1)/2 // half-block QR size in chars
+
+	// Grid mode: title + blank + grid, with a safety margin.
+	availCols := m.w - 3
+	availRows := m.h - 4
+	cols, rows := qrterm.GridFit(m.modules, availCols, availRows)
+	if m.fixedCols > 0 {
+		cols = m.fixedCols
+	}
+	for cols > 1 {
+		if w, _ := qrterm.Span(m.modules, cols, rows); w <= availCols {
+			break
 		}
+		cols--
 	}
-	if per > m.total {
-		per = m.total
+	for rows > 1 {
+		if _, h := qrterm.Span(m.modules, cols, rows); h <= availRows {
+			break
+		}
+		rows--
 	}
-	m.cols, m.perData = cols, per
+	gw, gh := qrterm.Span(m.modules, cols, rows)
+	cells := cols * rows
+
+	switch {
+	case cells >= 2 && gw <= availCols && gh <= availRows:
+		m.fit = 0
+		m.withHeaderCell = true
+		m.cols = cols
+		m.perData = clampPer(cells-1, m.maxPer, m.total) // one cell is the header
+	case qw <= m.w-1 && qh <= m.h-2:
+		// no room for the title/grid — show a single lone QR, no chrome
+		m.fit = 1
+		m.withHeaderCell = false
+		m.cols, m.perData = 1, 1
+	default:
+		m.fit = 2 // QR bigger than the whole terminal
+	}
 	if m.off >= m.total {
 		m.off = 0
 	}
 }
 
-// screen returns the QR texts for the current page: header first, then a
-// window of data chunks.
+// screen returns the QR texts for the current page and the data-chunk range it
+// covers (first..last-1; first == -1 means "header only").
 func (m model) screen() (texts []string, first, last int) {
-	first = m.off
-	last = m.off + m.perData
-	if last > m.total {
-		last = m.total
+	if m.withHeaderCell {
+		first = m.off
+		last = min(m.off+m.perData, m.total)
+		texts = append(texts, m.header)
+		texts = append(texts, m.data[first:last]...)
+		return texts, first, last
 	}
-	texts = append(texts, m.header)
-	texts = append(texts, m.data[first:last]...)
-	return texts, first, last
+	// lone-QR mode: screen 0 is the header, screen k>0 is data[k-1]
+	if m.off == 0 {
+		return []string{m.header}, -1, -1
+	}
+	i := m.off - 1
+	return []string{m.data[i]}, i, i + 1
+}
+
+// advance moves to the next screen, wrapping and counting cycles.
+func (m *model) advance() {
+	if m.withHeaderCell {
+		m.off += m.perData
+		if m.off >= m.total {
+			m.off = 0
+			m.cycle++
+		}
+		return
+	}
+	m.off++
+	if m.off > m.total { // 0..total inclusive (0 = header)
+		m.off = 0
+		m.cycle++
+	}
 }
 
 func (m model) Init() tea.Cmd { return m.tick() }
@@ -210,13 +268,13 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		case "+", "=":
-			if m.delay-stepDelay >= minDelay {
-				m.delay -= stepDelay
+			if m.delay-m.step >= m.minDelay {
+				m.delay -= m.step
 			}
 			m.gen++
 			return m, m.tick()
 		case "-", "_":
-			m.delay += stepDelay
+			m.delay += m.step
 			m.gen++
 			return m, m.tick()
 		case "r", "R":
@@ -229,11 +287,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.gen != m.gen || m.paused {
 			return m, nil
 		}
-		m.off += m.perData
-		if m.off >= m.total {
-			m.off = 0
-			m.cycle++
-		}
+		m.advance()
 		return m, m.tick()
 	}
 	return m, nil
@@ -241,25 +295,48 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 var (
 	titleStyle = lipgloss.NewStyle().Bold(true)
-	dimStyle   = lipgloss.NewStyle().Faint(true)
+	warnStyle  = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("11"))
 )
 
 func (m model) View() string {
 	if m.w == 0 {
 		return "qr-clip: starting…"
 	}
+
+	if m.fit == 2 {
+		return warnStyle.Render("qr-clip: window too small") + "\n" +
+			fmt.Sprintf("one QR needs %d×%d chars, have %d×%d.\nshrink the font, enlarge the window, or lower -chunk.",
+				m.modules, (m.modules+1)/2, m.w, m.h)
+	}
+
 	texts, first, last := m.screen()
 	qr, err := qrterm.RenderGrid(texts, m.cols)
 	if err != nil {
 		return "render error: " + err.Error()
 	}
+
+	if m.fit == 1 {
+		return truncate(qr, m.h) // lone QR, no chrome
+	}
+
+	label := fmt.Sprintf("chunks %d–%d", first, last-1)
+	if first < 0 {
+		label = "header"
+	}
 	status := ""
 	if m.paused {
-		status = "  [PAUSED]"
+		status = " [PAUSED]"
 	}
-	head := titleStyle.Render(fmt.Sprintf("qr-clip  id=%08x  header + chunks %d–%d/%d  grid %dx%d  cycle=%d%s",
-		m.id, first, last-1, m.total, m.cols, (m.perData+1+m.cols-1)/m.cols, m.cycle, status))
-	sub := dimStyle.Render(fmt.Sprintf("%d chunks · %d B raw · %d B zstd · from %s   |   [q]uit [space]pause [+/-]speed [r]estart",
-		m.total, m.origLen, m.compLen, m.src))
-	return head + "\n" + sub + "\n\n" + qr
+	head := titleStyle.Render(fmt.Sprintf("qr-clip %08x  %s/%d  %s  c%d%s",
+		m.id, label, m.total, m.delay, m.cycle, status))
+	return truncate(head+"\n\n"+qr, m.h)
+}
+
+// truncate keeps at most n lines so bubbletea's alt-screen never bottom-aligns.
+func truncate(s string, n int) string {
+	lines := strings.Split(s, "\n")
+	if len(lines) > n {
+		lines = lines[:n]
+	}
+	return strings.Join(lines, "\n")
 }

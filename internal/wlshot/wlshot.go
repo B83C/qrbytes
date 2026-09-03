@@ -10,6 +10,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"image"
 	"image/color"
@@ -31,12 +32,39 @@ func Available() error {
 	return nil
 }
 
-// Grab returns the whole compositor output as an image.
-func Grab(ctx context.Context) (image.Image, error) {
+// Outputs lists the compositor's output names, so the receiver can screenshot
+// each monitor separately instead of one giant merged image (grim's default on
+// a multi-head layout, where small QR codes get lost). Falls back to a single
+// empty name meaning "the whole layout".
+func Outputs(ctx context.Context) []string {
+	if _, err := exec.LookPath("niri"); err == nil {
+		c, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		if b, err := exec.CommandContext(c, "niri", "msg", "--json", "outputs").Output(); err == nil {
+			var m map[string]json.RawMessage
+			if json.Unmarshal(b, &m) == nil && len(m) > 0 {
+				names := make([]string, 0, len(m))
+				for k := range m {
+					names = append(names, k)
+				}
+				return names
+			}
+		}
+	}
+	return []string{""}
+}
+
+// Grab screenshots one output (empty name = the whole layout).
+func Grab(ctx context.Context, output string) (image.Image, error) {
 	ctx, cancel := context.WithTimeout(ctx, GrabTimeout)
 	defer cancel()
 
-	cmd := exec.CommandContext(ctx, "grim", "-t", "ppm", "-")
+	args := []string{"-t", "ppm"}
+	if output != "" {
+		args = append(args, "-o", output)
+	}
+	args = append(args, "-")
+	cmd := exec.CommandContext(ctx, "grim", args...)
 	var out, errb bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &errb

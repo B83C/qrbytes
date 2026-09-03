@@ -11,17 +11,16 @@ import (
 
 func frames(t *testing.T, raw []byte) (uint32, int, []wire.Frame) {
 	t.Helper()
-	comp := payload.Compress(raw)
-	id := wire.StreamID(comp)
-	total := wire.NumChunks(len(comp))
+	s := wire.NewStream(payload.Compress(raw), 0)
+	total := s.NumChunks()
 	var fs []wire.Frame
-	hf, _ := wire.Decode(wire.EncodeHeader(wire.Header{StreamID: id, TotalChunks: total, OrigLen: len(raw), CompLen: len(comp)}))
+	hf, _ := wire.Decode(s.Header(len(raw)))
 	fs = append(fs, hf)
 	for seq := 0; seq < total; seq++ {
-		df, _ := wire.Decode(wire.EncodeData(id, seq, comp))
+		df, _ := wire.Decode(s.Data(seq))
 		fs = append(fs, df)
 	}
-	return id, total, fs
+	return s.ID, total, fs
 }
 
 func TestHappyPath(t *testing.T) {

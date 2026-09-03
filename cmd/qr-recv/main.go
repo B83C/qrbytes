@@ -37,16 +37,22 @@ type opts struct {
 	interval time.Duration
 	cycles   int
 	stall    int
+	outputs  []string
 }
 
 func main() {
 	var o opts
+	var outCSV string
 	flag.DurationVar(&o.noqr, "noqr", envDur("QR_NOQR", 8*time.Second), "give up this fast if no QR is on screen at all")
 	flag.DurationVar(&o.timeout, "timeout", envDur("QR_TIMEOUT", 90*time.Second), "hard cap once a stream is being received")
 	flag.DurationVar(&o.interval, "interval", envDur("QR_INTERVAL", 150*time.Millisecond), "screen-grab period")
 	flag.IntVar(&o.cycles, "cycles", envInt("QR_MAX_CYCLES", 3), "give up after this many sender cycles with chunks missing")
 	flag.IntVar(&o.stall, "stall", envInt("QR_STALL", 60), "give up after this many grabs with no new chunk")
+	flag.StringVar(&outCSV, "output", os.Getenv("QR_OUTPUT"), "comma-separated monitor names to grab (default: all)")
 	flag.Parse()
+	if outCSV != "" {
+		o.outputs = strings.Split(outCSV, ",")
+	}
 
 	if err := wlshot.Available(); err != nil {
 		fail(err.Error())
@@ -70,32 +76,40 @@ func run(ctx context.Context, o opts) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
+	outputs := o.outputs
+	if len(outputs) == 0 {
+		outputs = wlshot.Outputs(ctx)
+	}
+	logf("screenshotting outputs: %v", outputs)
+
 	// Grabber goroutine: keep the freshest screenshot available so decode (CPU)
-	// and capture (I/O) overlap. A slow decode just means we skip stale frames.
+	// and capture (I/O) overlap. Each monitor is grabbed separately so small QR
+	// codes aren't lost in one huge merged image.
 	frames := make(chan image.Image, 1)
 	go func() {
 		defer close(frames)
 		for {
-			if ctx.Err() != nil {
-				return
-			}
-			img, err := wlshot.Grab(ctx)
-			if err != nil {
+			for _, out := range outputs {
 				if ctx.Err() != nil {
 					return
 				}
-				logf("grab: %v", err)
-				time.Sleep(o.interval)
-				continue
-			}
-			select { // discard a stale unconsumed frame
-			case <-frames:
-			default:
-			}
-			select {
-			case frames <- img:
-			case <-ctx.Done():
-				return
+				img, err := wlshot.Grab(ctx, out)
+				if err != nil {
+					if ctx.Err() != nil {
+						return
+					}
+					logf("grab %q: %v", out, err)
+					continue
+				}
+				select { // discard a stale unconsumed frame
+				case <-frames:
+				default:
+				}
+				select {
+				case frames <- img:
+				case <-ctx.Done():
+					return
+				}
 			}
 			time.Sleep(o.interval)
 		}
