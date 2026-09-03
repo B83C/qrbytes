@@ -1,12 +1,13 @@
 // Command qr-recv screenshots each monitor in a loop, decodes a cycling qr-send
-// stream, reassembles it, copies the result to the clipboard, and (unless
-// -quiet) notifies via dms.
+// stream, reassembles it, and copies the result to the clipboard (with a
+// desktop notification unless -quiet).
 //
-// Bind it in niri:  Mod+Period { spawn "qr-recv"; }
+// Linux: bind in niri  Mod+Period { spawn "qr-recv"; }
+// Windows: run it, or bind to a hotkey.
 //
 // Stop conditions:
 //
-//	done     header + every chunk received -> wl-copy
+//	done     header + every chunk received -> clipboard
 //	no-qr    -noqr elapsed with nothing decoded
 //	timeout  -timeout elapsed
 //	cycles   sender's loop counter reached -cycles, chunks still missing
@@ -26,9 +27,9 @@ import (
 
 	"qr-clip/internal/collector"
 	"qr-clip/internal/qrterm"
+	"qr-clip/internal/screencap"
 	"qr-clip/internal/sys"
 	"qr-clip/internal/wire"
-	"qr-clip/internal/wlshot"
 )
 
 type opts struct {
@@ -55,11 +56,8 @@ func main() {
 		o.outputs = strings.Split(outCSV, ",")
 	}
 
-	if err := wlshot.Available(); err != nil {
+	if err := screencap.Available(); err != nil {
 		fail(err.Error())
-	}
-	if !sys.Have("wl-copy") {
-		fail("wl-copy not found (install wl-clipboard)")
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -79,7 +77,7 @@ func run(ctx context.Context, o opts) error {
 
 	outputs := o.outputs
 	if len(outputs) == 0 {
-		outputs = wlshot.Outputs(ctx)
+		outputs = screencap.Outputs(ctx)
 	}
 	logf("screenshotting outputs: %v", outputs)
 
@@ -94,7 +92,7 @@ func run(ctx context.Context, o opts) error {
 				if ctx.Err() != nil {
 					return
 				}
-				img, err := wlshot.Grab(ctx, out)
+				img, err := screencap.Grab(ctx, out)
 				if err != nil {
 					if ctx.Err() != nil {
 						return
@@ -200,7 +198,7 @@ func finish(c *collector.Collector) error {
 		return fmt.Errorf("reassembly failed: %w", err)
 	}
 	if err := sys.Copy(data); err != nil {
-		return fmt.Errorf("wl-copy failed: %w", err)
+		return fmt.Errorf("clipboard write failed: %w", err)
 	}
 	logf("done — %d bytes copied", len(data))
 	notify(fmt.Sprintf("done — %d bytes copied to clipboard", len(data)), "content_paste", 4000)

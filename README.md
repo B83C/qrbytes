@@ -5,26 +5,31 @@ sight. `qr-send` shows zstd-compressed text as an **infinitely cycling grid** of
 QR codes; `qr-recv` screenshots the display in a loop, decodes every code,
 reassembles over a cycle or two, and copies the result to the clipboard.
 
-Two static Go binaries, one per side. The receiver needs `grim` and `wl-copy`
-(`dms` optional, for notifications); the sender needs nothing but itself.
+Two static Go binaries, **Linux and Windows** (amd64 + arm64). On Linux the
+receiver needs `grim` + `wl-clipboard` (`dms` optional, for notifications);
+Windows needs nothing. The sender needs nothing on either OS.
 
 ## Quick start
 
+**Linux**
 ```bash
-./install.sh            # installs qr-send and qr-recv to ~/.local/bin
+./install.sh            # -> ~/.local/bin, prints the keybinds
 ```
 
-Then add the keybinds it prints (helix `space-q`, niri `Mod+Period`).
+**Windows** (PowerShell)
+```powershell
+.\install.ps1           # -> %LOCALAPPDATA%\Programs\qr-clip, added to PATH
+```
 
-Static amd64/arm64 binaries ship in `dist/`, so a plain `git clone` installs
-with no toolchain and no internet. If a prebuilt for your arch is missing and
-`go` is present, it builds from source.
+Prebuilt binaries for all four targets ship in `dist/`, so a plain checkout
+installs with no toolchain and no internet. If a prebuilt for your platform is
+missing and `go` is present, `install.sh` builds from source.
 
-**Offline sender machine** — no git, no go: `make archive` here produces
-`qr-clip.tar.gz` (~7 MB, binaries + installer only). On the target:
+**No git / no go on the target** — `make archive` produces `qr-clip.tar.gz`
+(all binaries + both installers). On the target:
 
 ```bash
-tar xzf qr-clip.tar.gz && cd qr-clip && ./install.sh sender
+tar xzf qr-clip.tar.gz && cd qr-clip && ./install.sh   # or  .\install.ps1
 ```
 
 ## How it works
@@ -70,18 +75,31 @@ data   : 'D' streamID(u32) seq(u32) totalChunks(u32) chunk[chunkSize]
 
 The failure notification lists the missing chunk indices (first 12).
 
+## Platform notes
+
+|             | Linux (Wayland)              | Windows            |
+|-------------|------------------------------|-------------------|
+| screenshot  | `grim` per output            | Win32 BitBlt per display |
+| clipboard   | `wl-copy` / `wl-paste`       | native            |
+| notify      | `dms` (skipped if absent)    | PowerShell balloon |
+| `-float`    | zellij floating pane         | n/a (error)       |
+
+The sender's grid auto-fits the terminal on any OS. On Windows run `qr-send`
+in Windows Terminal; it needs no external tools.
+
 ## Building
 
 ```bash
-make            # dist/qr-send  dist/qr-recv
+make            # dist/qr-send  dist/qr-recv  (host)
 make test
 make install    # -> ~/.local/bin   (PREFIX=/usr/local make install)
-make dist       # static amd64 + arm64 -> dist/qr-{send,recv}.<arch>
+make dist       # dist/qr-{send,recv}.{linux,windows}-{amd64,arm64}[.exe]
+make archive    # qr-clip.tar.gz — all binaries + both installers
 ```
 
-Go 1.21+.
+Go 1.21+. `CGO_ENABLED=0` — every target is a single static file.
 
-## Keybinds
+## Keybinds (Linux)
 
 **helix** — `~/.config/helix/config.toml`, `[keys.normal]`
 ```toml
@@ -139,12 +157,12 @@ cmd/qr-recv          per-monitor capture + decode loop
 internal/wire        frame format, chunking, stream id, loop counter
 internal/payload     zstd
 internal/qrterm      half-block render (skip2/go-qrcode) + decode (makiuchi-d/gozxing)
-internal/wlshot      grim screenshot -> image.Image (per output)
+internal/screencap   screenshot -> image.Image, per output  (grim / Win32, build-tagged)
 internal/collector   reassembly, missing/cycle tracking
 internal/input       resolve stdin / file / args / clipboard
-internal/sys         dms notify, wl-copy
-scripts/selftest.sh  live end-to-end test
-dist/*.{amd64,arm64} committed prebuilt binaries (rebuild: make dist)
+internal/sys         clipboard + notify, per OS (sys_linux.go / sys_windows.go)
+scripts/selftest.sh  live end-to-end test (Linux)
+dist/*               committed prebuilt binaries (rebuild: make dist)
 ```
 
 ## Limits

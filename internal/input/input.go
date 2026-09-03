@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 )
 
 // Resolve picks the payload source, first match wins:
@@ -38,9 +37,9 @@ func Resolve(args []string) ([]byte, string, error) {
 		}
 	}
 
-	out, err := exec.Command("wl-paste", "--no-newline").Output()
+	out, err := readClipboard()
 	if err != nil {
-		return nil, "", fmt.Errorf("no input: stdin/args empty and wl-paste failed: %w", err)
+		return nil, "", fmt.Errorf("no input: stdin/args empty and clipboard read failed: %w", err)
 	}
 	return out, "clipboard", nil
 }

@@ -25,7 +25,7 @@ esac
 install_one() {
   name="$1"
   out="$BINDIR/$name"
-  prebuilt="$HERE/dist/$name.$ARCH"
+  prebuilt="$HERE/dist/$name.linux-$ARCH"
   mkdir -p "$BINDIR"
 
   if [ -x "$prebuilt" ]; then
@@ -35,7 +35,7 @@ install_one() {
     ( cd "$HERE" && CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o "$out" "./cmd/$name" )
     echo "[+] $out   (built from source)"
   else
-    echo "[x] no dist/$name.$ARCH here and no 'go' to build one." >&2
+    echo "[x] no dist/$name.linux-$ARCH here and no go toolchain to build one." >&2
     echo "    on a machine with go:  make dist   then copy the dist/ folder over." >&2
     exit 1
   fi

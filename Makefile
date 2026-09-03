@@ -3,6 +3,9 @@ LDFLAGS := -s -w
 BUILD   := CGO_ENABLED=0 $(GO) build -trimpath -ldflags='$(LDFLAGS)'
 PREFIX  ?= $(HOME)/.local
 
+# platform matrix for `dist` / `archive`
+PLATFORMS := linux/amd64 linux/arm64 windows/amd64 windows/arm64
+
 .PHONY: all test install clean dist archive
 
 all:
@@ -12,11 +15,15 @@ all:
 test:
 	$(GO) test ./...
 
-# static binaries for both arches — copy dist/*.<arch> to the target machine
+# per-platform static binaries in dist/
 dist:
-	@for a in amd64 arm64; do \
-		CGO_ENABLED=0 GOOS=linux GOARCH=$$a $(GO) build -trimpath -ldflags='$(LDFLAGS)' -o dist/qr-send.$$a ./cmd/qr-send; \
-		CGO_ENABLED=0 GOOS=linux GOARCH=$$a $(GO) build -trimpath -ldflags='$(LDFLAGS)' -o dist/qr-recv.$$a ./cmd/qr-recv; \
+	@for p in $(PLATFORMS); do \
+		os=$${p%/*}; arch=$${p#*/}; ext=; [ "$$os" = windows ] && ext=.exe; \
+		for cmd in qr-send qr-recv; do \
+			echo "  $$os/$$arch  $$cmd"; \
+			CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch $(GO) build -trimpath -ldflags='$(LDFLAGS)' \
+				-o dist/$$cmd.$$os-$$arch$$ext ./cmd/$$cmd; \
+		done; \
 	done
 	@ls -la dist/
 
@@ -28,12 +35,12 @@ install: all
 # qr-clip.tar.gz — self-contained offline install bundle (no source, no go)
 archive: dist
 	rm -rf build && mkdir -p build/qr-clip/dist
-	cp install.sh README.md build/qr-clip/
-	cp dist/qr-send.amd64 dist/qr-send.arm64 dist/qr-recv.amd64 dist/qr-recv.arm64 build/qr-clip/dist/
+	cp install.sh install.ps1 README.md build/qr-clip/
+	cp dist/qr-send.* dist/qr-recv.* build/qr-clip/dist/
+	rm -f build/qr-clip/dist/qr-send build/qr-clip/dist/qr-recv
 	tar czf qr-clip.tar.gz -C build qr-clip
 	rm -rf build
 	@echo "wrote $(CURDIR)/qr-clip.tar.gz"
-	@echo "on the target:  tar xzf qr-clip.tar.gz && cd qr-clip && ./install.sh sender"
 
 clean:
 	rm -rf dist build qr-clip.tar.gz

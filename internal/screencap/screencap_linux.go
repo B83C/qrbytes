@@ -1,10 +1,8 @@
-// Package wlshot grabs the current Wayland screen contents as an image.
-//
-// It shells out to `grim` (writing to stdout, no temp file) under a hard context
-// deadline. grim itself is reliable; the old shell receiver only hung because it
-// looped with no timeout. A native wlr-screencopy backend can be slotted in
-// behind Grab without touching callers.
-package wlshot
+//go:build linux
+
+// Linux backend: shell out to `grim` (PPM on stdout, no temp file) under a hard
+// context deadline, one screenshot per output.
+package screencap
 
 import (
 	"bufio"
@@ -20,9 +18,6 @@ import (
 	"strconv"
 	"time"
 )
-
-// GrabTimeout bounds a single screenshot.
-var GrabTimeout = 3 * time.Second
 
 // Available reports whether a screenshot backend is usable.
 func Available() error {
