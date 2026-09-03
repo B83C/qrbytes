@@ -1,20 +1,18 @@
 // Package wire defines the QR frame format shared by qr-send and qr-recv.
 //
-// A payload is zstd-compressed, then split into fixed-size chunks. Two frame
-// kinds cross the screen, each rendered as one QR code and base64-encoded so the
-// QR carries only ASCII (8-bit-safe across encoders/decoders):
+// A payload is zstd-compressed, split into equal-size chunks, and each frame is
+// base64-encoded so the QR carries only ASCII (8-bit-safe across encoders):
 //
-//	header : 'H' streamID(4) totalChunks(4) origLen(4) compLen(4)
-//	data   : 'D' streamID(4) seq(4) totalChunks(4) chunkBytes[ChunkSize]
+//	header : 'H' streamID(4) totalChunks(4) origLen(4) compLen(4) cycle(4)
+//	data   : 'D' streamID(4) seq(4) totalChunks(4) chunk[chunkSize]
 //
-// Every frame is padded to the SAME byte length, so every QR ends up the same
-// version/size — the sender can tile a grid of them and the picture never
-// "zooms" as frames change. The last data chunk is zero-padded; the receiver
-// trims the reassembled payload back to compLen before decompressing.
+// Every frame is padded to the same byte length, so every QR is the same
+// version/size and the sender can tile a grid without it "zooming". The final
+// data chunk is zero-padded; the receiver trims the reassembly to compLen.
 //
-// streamID is crc32(compressed payload); it lets the receiver lock onto one
-// send and ignore frames from a different one. The sender emits a header every
-// screen so a late receiver syncs immediately.
+// streamID = crc32(compressed) — the receiver locks onto the first stream and
+// ignores others. cycle is the sender's loop counter, so the receiver knows how
+// many full passes have gone by without guessing from frame order.
 package wire
 
 import (
@@ -158,9 +156,9 @@ func Decode(text string) (Frame, error) {
 	}
 }
 
-// Reassemble concatenates chunks[0..total-1]. Each stored chunk is ChunkSize
-// bytes; the caller trims the result to the header's CompLen. Missing reports
-// absent indices; when non-empty the payload is incomplete.
+// Reassemble concatenates chunks[0..total-1] in order. The caller trims the
+// result to the header's CompLen. Missing reports absent indices; when
+// non-empty the payload is incomplete.
 func Reassemble(chunks map[int][]byte, total int) (payload []byte, missing []int) {
 	for i := 0; i < total; i++ {
 		c, ok := chunks[i]

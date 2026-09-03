@@ -1,142 +1,145 @@
 # qr-clip
 
 Move text between machines with QR codes on screen — no network, just line of
-sight. The sender splits zstd-compressed text into an **infinitely cycling**
-grid of QR codes; the receiver screenshots the whole display in a loop, decodes
-every code in each frame, reassembles over a cycle or two, and copies to the
-clipboard.
+sight. `qr-send` shows zstd-compressed text as an **infinitely cycling grid** of
+QR codes; `qr-recv` screenshots the display in a loop, decodes every code,
+reassembles over a cycle or two, and copies the result to the clipboard.
 
-Two static Go binaries, one per side. No `qrencode` / `zbarimg` / `zstd` /
-`zellij` runtime dependency — the receiver only needs `grim` (+ `wl-copy`, and
-`dms` for notifications).
+Two static Go binaries, one per side. The receiver needs `grim` and `wl-copy`
+(`dms` optional, for notifications); the sender needs nothing but itself.
+
+## Quick start
+
+```bash
+./install.sh            # builds + installs qr-send and qr-recv to ~/.local/bin
+```
+
+Then wire up the keybinds it prints (helix `space-q`, niri `Mod+Period`).
+
+`go` is used to build; if it's missing, `install.sh` falls back to a prebuilt
+binary in `dist/` — make one elsewhere with `make dist` and copy `dist/` over.
 
 ## How it works
 
 ```
-SENDER  (helix + zellij)                 RECEIVER  (niri)
-────────────────────────                 ────────────────
-Space+q  ->  :pipe-to qr-send -float      Win+.  ->  qr-recv
-  slurp buffer                              grabber loop: grim -> stdout (PPM)
-  zstd compress                             decoder loop, overlapped:
-  split into 256 B chunks                     decode every QR in the frame (gozxing)
-  render a grid of QR codes                   collect chunks by (streamID, seq)
-  sized to the terminal                     when header + all N chunks present:
-  loop forever, header always                 concat -> trim -> zstd -d -> wl-copy
-  in the grid                               dms notify: done / error
+SENDER  (helix + zellij)                RECEIVER  (niri)
+───────────────────────                 ────────────────
+Space+q -> :pipe-to qr-send -float       Win+.  ->  qr-recv
+  read buffer, zstd compress               grab each monitor:  grim -o … -t ppm -
+  split into chunks (128 B)                 decode every QR in the frame  (gozxing)
+  draw a QR grid sized to the terminal      collect chunks by (streamID, seq)
+  loop forever; the header (with the        once header + all N chunks are in:
+  loop counter) sits in every grid            concat -> trim -> zstd -d -> wl-copy
 ```
 
-Every frame is a **fixed-length** binary record (last chunk zero-padded),
-base64'd so the QR is 8-bit clean. Equal length ⇒ every QR is the same
-version/size, so the sender can tile them in a grid that never "zooms":
+Frames are fixed-length binary records, base64'd for an 8-bit-clean QR. Equal
+length ⇒ every QR is the same size, so the grid never "zooms" as frames change.
 
 ```
-header : 'H' streamID(u32) totalChunks(u32) origLen(u32) compLen(u32)
-data   : 'D' streamID(u32) seq(u32) totalChunks(u32) chunk[256]
+header : 'H' streamID(u32) totalChunks(u32) origLen(u32) compLen(u32) cycle(u32)
+data   : 'D' streamID(u32) seq(u32) totalChunks(u32) chunk[chunkSize]
 ```
 
-Codes are drawn with Unicode **quarter blocks** (2×2 modules per character),
-and the sender fits `cols × rows` of them to the live terminal size — resize the
-window and the grid re-lays-out. One cell is always the header, so a receiver
-that joins mid-stream syncs on the next frame.
-
-`streamID = crc32(compressed)` — the receiver locks onto the first stream it
-sees and ignores frames from any other, so restarting the sender with new text
-never mixes payloads.
+- **streamID** = `crc32(compressed)` — the receiver locks onto the first stream
+  it sees and ignores any other, so restarting the sender never mixes payloads.
+- **cycle** — the sender's loop counter, in every header. The receiver reads it
+  instead of guessing passes from frame order (meaningless once a screenshot
+  holds a whole grid).
+- QR codes are **half blocks** (`▀`, one module per column, two per row) so the
+  modules stay square — decoders reject a stretched grid.
+- The grid **auto-fits the terminal** on resize. Too small for even one QR →
+  it says so with the exact size needed.
 
 ### Receiver stop conditions
 
-| Outcome | Trigger | Notification |
-|---------|---------|--------------|
-| **done** | every chunk received | `done — N bytes copied` |
-| **no-qr** | `-noqr` (8s) elapsed, no QR frame seen at all | `no QR code detected` |
-| **timeout** | `-timeout` (90s) elapsed | lists missing chunks |
-| **cycles** | sender looped `-cycles` (3) times, still missing | lists missing chunks |
-| **stall** | `-stall` (60) grabs with no new chunk | lists missing chunks |
+| Outcome  | Trigger                                              |
+|----------|-----------------------------------------------------|
+| **done** | header + every chunk received → `wl-copy` + notify   |
+| no-qr    | `-noqr` (8s) elapsed with nothing decoded            |
+| timeout  | `-timeout` (120s) elapsed                            |
+| cycles   | sender's loop counter hit `-cycles` (4), still short |
+| give-up  | no new chunk for `-give-up` (20s)                    |
 
-## Build & install
+The failure notification lists the missing chunk indices (first 12).
+
+## Building
 
 ```bash
-make            # -> dist/qr-send dist/qr-recv
+make            # dist/qr-send  dist/qr-recv
 make test
-make install    # -> ~/.local/bin  (PREFIX=/usr/local make install to change)
+make install    # -> ~/.local/bin   (PREFIX=/usr/local make install)
+make dist       # static amd64 + arm64 -> dist/qr-{send,recv}.<arch>
 ```
 
-### Offline / other arch
+Go 1.21+.
 
-The sender machine needs nothing from the internet — it's one static binary.
+## Keybinds
 
-```bash
-make dist                      # builds dist/qr-{send,recv}.{amd64,arm64}
-scp dist/qr-send.amd64  remote:~/.local/bin/qr-send
-```
-
-`go` 1.23+ to build. Runtime: `grim` + `wl-clipboard` on the receiver
-(`dms` optional, for notifications). Nothing on the sender.
-
-## Keybindings
-
-### Helix — `~/.config/helix/config.toml`, `[keys.normal]`
+**helix** — `~/.config/helix/config.toml`, `[keys.normal]`
 ```toml
-# Space+q: whole buffer -> cycling QR stream in a zellij floating pane
 "space-q" = ["select_all", ":pipe-to qr-send -float"]
 ```
 
-### Zellij — `~/.config/zellij/config.kdl`, `keybinds { normal { } }`
-```kdl
-bind "Ctrl q" {
-    Run "qr-send" {          // sends the clipboard
-        floating true
-        x "15%"; y "5%"; width "70%"; height "90%"
-        close_on_exit true
-    }
-}
-```
-
-### Niri — `~/.config/niri/config.kdl`, `binds { }`
+**niri** — `~/.config/niri/config.kdl`, `binds { }`
 ```kdl
 Mod+Period { spawn "qr-recv"; }
 ```
 
-## Sender keys
+**zellij** (optional — sends the clipboard) — `keybinds { normal { } }`
+```kdl
+bind "Ctrl q" { Run "qr-send" { floating true; x "15%"; y "5%"; width "70%"; height "90%"; close_on_exit true } }
+```
 
-`q`/`esc` quit · `space` pause · `+`/`-` frame speed · `r` restart cycle
+## Sender
 
-The grid auto-sizes to the terminal. Bigger window / smaller font = more codes
-per frame = fewer cycles. `qr-send -per N` caps codes per screen, `-cols N`
-forces the column count.
+Keys: `q`/`esc` quit · `space` pause · `+`/`-` speed · `r` restart cycle
 
-## Tuning
+| flag | default | |
+|------|---------|--|
+| `-file PATH` | | read the payload from a file |
+| `-chunk N` | 128 | compressed bytes per QR — smaller = smaller QR, more frames |
+| `-delay D` | 1.2s | time each screen is shown |
+| `-min-delay` / `-step` | 150ms | bounds for the `+`/`-` keys |
+| `-per N` / `-cols N` | auto | cap codes per screen / force column count |
+| `-float` | | relaunch in a zellij floating pane (helix uses this) |
 
-**Sender:** the grid fits the terminal automatically. Chunk size is fixed at
-256 compressed bytes/frame (≈ a version-11 QR, dense but screenshot-safe).
+Bigger window / smaller font ⇒ more codes per screen ⇒ fewer cycles.
 
-**Receiver flags / env:** `-noqr`/`QR_NOQR`, `-timeout`/`QR_TIMEOUT`,
-`-cycles`/`QR_MAX_CYCLES`, `-stall`/`QR_STALL`, `-interval`/`QR_INTERVAL`
-(grabber pacing; decode overlaps it). Durations accept `8s`, `500ms`, or a bare
-number (seconds).
+## Receiver
+
+Flags (each also an env var): `-noqr`/`QR_NOQR`, `-timeout`/`QR_TIMEOUT`,
+`-give-up`/`QR_GIVEUP`, `-cycles`/`QR_MAX_CYCLES`, `-interval`/`QR_INTERVAL`
+(grab pacing; decode overlaps it), `-output`/`QR_OUTPUT` (comma-separated
+monitor names, default all), `-quiet`/`QR_QUIET` (no notifications — they can
+overlay a QR when both ends share one screen). Durations take `8s`, `500ms`, or
+a bare number of seconds.
 
 ## Self-test
 
-`scripts/selftest.sh [bytes|file]` opens `qr-send` in a `foot` window, runs
-`qr-recv` against the live screen, and diffs the clipboard. Needs a running
-compositor.
+```bash
+scripts/selftest.sh [bytes | file]
+```
+
+Opens `qr-send` in a `foot` window, runs `qr-recv -quiet` against the live
+screen, diffs the clipboard. Needs a running Wayland compositor.
 
 ## Layout
 
 ```
-cmd/qr-send        sender TUI (bubbletea)
-cmd/qr-recv        receiver capture loop
-internal/wire      frame format + chunking
-internal/payload   zstd
-internal/qrterm    quarter-block render (skip2/go-qrcode) + decode (gozxing)
-internal/wlshot    grim screenshot -> image.Image
-internal/collector stream reassembly + cycle/missing tracking
-internal/sys       dms notify / wl-copy
+cmd/qr-send          grid TUI (bubbletea)
+cmd/qr-recv          per-monitor capture + decode loop
+internal/wire        frame format, chunking, stream id, loop counter
+internal/payload     zstd
+internal/qrterm      half-block render (skip2/go-qrcode) + decode (makiuchi-d/gozxing)
+internal/wlshot      grim screenshot -> image.Image (per output)
+internal/collector   reassembly, missing/cycle tracking
+internal/input       resolve stdin / file / args / clipboard
+internal/sys         dms notify, wl-copy
 scripts/selftest.sh  live end-to-end test
-legacy-shell/      the previous shell implementation
+legacy-shell/        the original shell implementation (unused)
 ```
 
 ## Limits
 
-zstd + 256 B/frame. A few KB of text = a handful of frames, one or two cycles.
-Good for keys, URLs, snippets, configs. Not for large files.
+zstd + 128 B/frame. A few KB of text is a handful of frames and one or two
+cycles. Good for keys, URLs, snippets, configs — not large files.

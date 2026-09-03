@@ -1,15 +1,15 @@
-// Command qr-recv captures the Wayland screen in a loop, decodes a cycling
-// qr-send stream, reassembles it, copies the result to the clipboard, and
-// notifies via dms.
+// Command qr-recv screenshots each monitor in a loop, decodes a cycling qr-send
+// stream, reassembles it, copies the result to the clipboard, and (unless
+// -quiet) notifies via dms.
 //
 // Bind it in niri:  Mod+Period { spawn "qr-recv"; }
 //
-// Stop conditions (each ends with a dms notification unless -quiet):
+// Stop conditions:
 //
-//	done     every chunk received              -> wl-copy + "done"
-//	no-qr    -noqr elapsed, nothing decoded
+//	done     header + every chunk received -> wl-copy
+//	no-qr    -noqr elapsed with nothing decoded
 //	timeout  -timeout elapsed
-//	cycles   sender's own loop counter hit -cycles and chunks still missing
+//	cycles   sender's loop counter reached -cycles, chunks still missing
 //	give-up  no new chunk for -give-up
 package main
 
@@ -119,7 +119,7 @@ func run(ctx context.Context, o opts) error {
 	c := collector.New()
 	start := time.Now()
 	lastProgress := time.Now()
-	stall := 0
+	misses := 0
 	notifiedStream := false
 
 	for {
@@ -145,7 +145,7 @@ func run(ctx context.Context, o opts) error {
 		}
 
 		// fast pass; only pay for TRY_HARDER once we're clearly stuck
-		hard := stall > 8
+		hard := misses > 8
 		got := 0
 		for _, text := range qrterm.DecodeAll(img, hard) {
 			f, err := wire.Decode(text)
@@ -168,10 +168,10 @@ func run(ctx context.Context, o opts) error {
 		}
 
 		if got > 0 {
-			stall = 0
+			misses = 0
 			lastProgress = time.Now()
 		} else {
-			stall++
+			misses++
 		}
 		if c.Locked() {
 			// the sender has looped enough and we're still short

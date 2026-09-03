@@ -9,9 +9,10 @@
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
-QR_SEND="${QR_SEND:-$HERE/dist/qr-send}"
-QR_RECV="${QR_RECV:-$HERE/dist/qr-recv}"
-[ -x "$QR_SEND" ] && [ -x "$QR_RECV" ] || { echo "build first: make"; exit 1; }
+find_bin() { [ -x "$HERE/dist/$1" ] && echo "$HERE/dist/$1" || command -v "$1"; }
+QR_SEND="${QR_SEND:-$(find_bin qr-send)}"
+QR_RECV="${QR_RECV:-$(find_bin qr-recv)}"
+[ -x "$QR_SEND" ] && [ -x "$QR_RECV" ] || { echo "build/install first: make  (or ./install.sh)"; exit 1; }
 
 IN="$(mktemp /tmp/qrc-selftest-in.XXXXXX)"
 OUT="$(mktemp /tmp/qrc-selftest-out.XXXXXX)"
@@ -26,7 +27,6 @@ fi
 echo "input: $(wc -c < "$IN") bytes  ($(sha256sum < "$IN" | cut -c1-16))"
 
 printf 'qrc-selftest-sentinel-%s' "$RANDOM$RANDOM" | wl-copy
-
 
 TERM_CMD="${TERM_CMD:-foot --font=monospace:size=7 --title=qrc-selftest --window-size-chars=230x92}"
 

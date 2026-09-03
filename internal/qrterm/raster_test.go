@@ -5,8 +5,8 @@ import (
 	"image/color"
 	"regexp"
 	"strings"
-	"unicode/utf8"
 	"testing"
+	"unicode/utf8"
 
 	"qr-clip/internal/wire"
 )
@@ -91,7 +91,6 @@ func rasterize(ansi string, cell int) image.Image {
 	}
 	return img
 }
-
 
 // The end-to-end renderer test the raw-raster integration tests skip: encode
 // real wire frames, render the grid, rasterize it as a screenshot would, and

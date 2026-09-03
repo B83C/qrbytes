@@ -1,12 +1,13 @@
-// Command qr-send streams text as an infinitely cycling sequence of QR codes.
+// Command qr-send shows text as an infinitely cycling grid of QR codes, sized
+// to fill the terminal. qr-recv on another machine screenshots and reassembles.
 //
 //	qr-send -file PATH       read PATH
 //	qr-send -                read stdin
-//	qr-send "some text"      use args
+//	qr-send "some text"      use the args
 //	echo hi | qr-send        read stdin
 //	qr-send                  read the wl-paste clipboard
-//	qr-send -float           (inside zellij) slurp input, relaunch in a
-//	                         floating pane — for helix `:pipe-to qr-send -float`
+//	qr-send -float           (inside zellij) read input, relaunch in a floating
+//	                         pane — for helix `:pipe-to qr-send -float`
 //
 // Keys: q/esc quit · space pause · +/- speed · r restart cycle
 package main
