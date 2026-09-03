@@ -40,7 +40,7 @@ tar xzf qr-clip.tar.gz && cd qr-clip && ./install.sh   # or  .\install.ps1
 SENDER                                  RECEIVER  (niri)
 ──────                                  ────────────────
 zstd compress                           Win+.  ->  qr-recv
- payload ≤ ~2 KB ?                        grab each powered-on monitor
+ payload ≤ ~2.9 KB compressed ?                        grab each powered-on monitor
    -> one QR ('W' frame)                  decode every QR in the frame  (gozxing)
    else -> header + data chunks           whole frame  -> done in one grab
  draw in an X11 window, as many           else collect chunks by (streamID, seq)

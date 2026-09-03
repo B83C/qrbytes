@@ -11,6 +11,7 @@ import (
 	"golang.org/x/image/math/fixed"
 
 	"qr-clip/internal/qrterm"
+	"qr-clip/internal/wire"
 	"qr-clip/internal/xwin"
 )
 
@@ -25,20 +26,19 @@ func runGUI(m model) error {
 	defer win.Close()
 
 	W, H := win.Size()
-	aw, ah := W-8, H-8
+	aw, ah := W-8, H-26 // leave room for the caption strip
 
-	// scale: use -scale if given, else the largest at which one QR fits with
-	// several per row.
+	// Rechunk so the whole payload fits one screen with big, area-efficient
+	// codes: aim for a modest cell count, then let a decent scale fit them.
 	scale := m.scale
-	if scale <= 0 {
-		scale = 3
-		for s := 12; s >= 2; s-- {
+	if m.whole == "" {
+		scale = fitDense(&m, aw, ah, scale)
+	} else if scale <= 0 {
+		scale = 4
+		for s := 14; s >= 3; s-- {
 			if m.modules*s <= aw && m.modules*s <= ah {
-				c, _ := qrterm.GridFitPx(m.modules, s, aw, ah)
-				if c >= 3 || (m.whole != "" && c >= 1) {
-					scale = s
-					break
-				}
+				scale = s
+				break
 			}
 		}
 	}
@@ -144,6 +144,52 @@ func runGUI(m model) error {
 			redraw()
 		}
 	}
+}
+
+// fitDense rechunks m so the whole payload (header + all data) sits on one
+// screen using as few, and as large, QR codes as fit. Returns the module scale.
+func fitDense(m *model, aw, ah, forceScale int) int {
+
+	best := -1
+	bestScale := 3
+	// try scales high→low; at each, binary-search the chunk size
+	scales := []int{}
+	if forceScale > 0 {
+		scales = []int{forceScale}
+	} else {
+		for s := 12; s >= 3; s-- {
+			scales = append(scales, s)
+		}
+	}
+	for _, s := range scales {
+		lo, hi := 32, wire.WholeMax
+		for lo < hi {
+			cs := (lo + hi + 1) / 2
+			m.rebuild(cs)
+			cell := m.modules * s
+			if cell > aw || cell > ah {
+				hi = cs - 1
+				continue
+			}
+			cols, rows := qrterm.GridFitPx(m.modules, s, aw, ah)
+			if cols*rows >= m.total+1 {
+				lo = cs // fits — try bigger chunks (fewer codes)
+			} else {
+				hi = cs - 1
+			}
+		}
+		m.rebuild(lo)
+		cols, rows := qrterm.GridFitPx(m.modules, s, aw, ah)
+		if m.modules*s <= aw && m.modules*s <= ah && cols*rows >= m.total+1 {
+			return s // largest scale that fits everything on one screen
+		}
+		if best < 0 {
+			best, bestScale = lo, s
+		}
+	}
+	// nothing fits one screen — pack as densely as we can and cycle
+	m.rebuild(best)
+	return bestScale
 }
 
 // withCaption returns grid with an 18px white caption strip on top.

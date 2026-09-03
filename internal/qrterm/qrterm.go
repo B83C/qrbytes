@@ -153,8 +153,9 @@ func RenderGrid(texts []string, cols int) (string, error) {
 
 func dark(g grid, x, y int) bool { return x < g.n && y < g.n && g.at(x, y) }
 
-// gutterPx is the white gap between codes in a pixel grid, in modules.
-const gutterMods = 3
+// gutterMods is the white gap between codes in a pixel grid, in modules (each
+// code already carries a 4-module quiet border, so 2 here = 10 modules apart).
+const gutterMods = 2
 
 // GridFitPx reports how many `modules`-wide QR cells at `scale` px/module fit a
 // canvas of availW × availH pixels.
@@ -226,28 +227,42 @@ func GridImage(texts []string, cols, scale int) (*image.RGBA, error) {
 
 var multiReader = multiqr.NewQRCodeMultiReader()
 
-var hardHints = map[gozxing.DecodeHintType]interface{}{
-	gozxing.DecodeHintType_TRY_HARDER: true,
+// ISO-8859-1 so every QR byte comes back as one rune 0-255 (frames carry raw
+// binary, not text). TRY_HARDER added only on the slow pass.
+func decodeHints(hard bool) map[gozxing.DecodeHintType]interface{} {
+	h := map[gozxing.DecodeHintType]interface{}{
+		gozxing.DecodeHintType_CHARACTER_SET: "ISO-8859-1",
+	}
+	if hard {
+		h[gozxing.DecodeHintType_TRY_HARDER] = true
+	}
+	return h
 }
 
-// DecodeAll returns the text of every QR code found in img. hard adds the
-// TRY_HARDER pass (slower — use only when the fast pass keeps coming up empty).
+// DecodeAll returns the raw text of every QR code found in img (each rune is
+// one source byte). hard adds the TRY_HARDER pass.
 func DecodeAll(img image.Image, hard bool) []string {
 	bmp, err := gozxing.NewBinaryBitmapFromImage(img)
 	if err != nil {
 		return nil
 	}
-	hints := map[gozxing.DecodeHintType]interface{}{}
-	if hard {
-		hints = hardHints
-	}
-	results, err := multiReader.DecodeMultiple(bmp, hints)
+	results, err := multiReader.DecodeMultiple(bmp, decodeHints(hard))
 	if err != nil || len(results) == 0 {
 		return nil
 	}
 	out := make([]string, 0, len(results))
 	for _, r := range results {
-		out = append(out, r.GetText())
+		out = append(out, latin1Raw(r.GetText()))
 	}
 	return out
+}
+
+// latin1Raw turns a gozxing ISO-8859-1 result (one rune per source byte) into a
+// Go string holding those exact bytes, so []byte(x) recovers the frame.
+func latin1Raw(s string) string {
+	b := make([]byte, 0, len(s))
+	for _, r := range s {
+		b = append(b, byte(r))
+	}
+	return string(b)
 }

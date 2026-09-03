@@ -16,7 +16,6 @@
 package wire
 
 import (
-	"encoding/base64"
 	"encoding/binary"
 	"errors"
 	"hash/crc32"
@@ -34,11 +33,9 @@ const (
 	wholeHdr   = 13  // 'W' + streamID + origLen + mode
 
 	// WholeMax is the largest compressed payload that fits one QR frame
-	// (version 40, EC level Low, byte mode ≈ 2953 bytes, minus header + base64).
-	WholeMax = 2953*3/4 - wholeHdr
+	// (version 40, EC level Low, byte mode = 2953 bytes, minus the 13-byte header).
+	WholeMax = 2953 - wholeHdr
 )
-
-var b64 = base64.StdEncoding
 
 // Payload modes.
 const (
@@ -86,7 +83,7 @@ func EncodeWhole(comp []byte, origLen, mode int) (text string, ok bool) {
 	binary.BigEndian.PutUint32(buf[5:], uint32(origLen))
 	binary.BigEndian.PutUint32(buf[9:], uint32(mode))
 	copy(buf[wholeHdr:], comp)
-	return b64.EncodeToString(buf), true
+	return string(buf), true
 }
 
 // StreamID returns the id for a compressed payload.
@@ -134,7 +131,7 @@ func (s Stream) Header(origLen, cycle int) string {
 	binary.BigEndian.PutUint32(buf[13:], uint32(len(s.comp)))
 	binary.BigEndian.PutUint32(buf[17:], uint32(cycle))
 	binary.BigEndian.PutUint32(buf[21:], uint32(s.Mode))
-	return b64.EncodeToString(buf)
+	return string(buf)
 }
 
 // Data renders data frame seq (0-based) as base64 QR text.
@@ -152,7 +149,7 @@ func (s Stream) Data(seq int) string {
 	if start < len(s.comp) {
 		copy(buf[dataHdr:], s.comp[start:end])
 	}
-	return b64.EncodeToString(buf)
+	return string(buf)
 }
 
 // ErrNotFrame is returned when text is not a qr-clip frame.
@@ -167,8 +164,8 @@ type Frame struct {
 
 // Decode parses base64 QR text into a Frame.
 func Decode(text string) (Frame, error) {
-	raw, err := b64.DecodeString(text)
-	if err != nil || len(raw) < dataHdr {
+	raw := []byte(text)
+	if len(raw) < dataHdr {
 		return Frame{}, ErrNotFrame
 	}
 	switch raw[0] {
