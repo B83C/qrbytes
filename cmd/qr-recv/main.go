@@ -1,16 +1,16 @@
 // Command qr-recv screenshots each monitor in a loop, decodes a cycling qr-send
-// stream, reassembles it, and copies the result to the clipboard (with a
-// desktop notification unless -quiet).
+// stream, reassembles it, and copies the result to the clipboard (or extracts a
+// -dir archive). In a terminal it draws a live progress view.
 //
-// Linux: bind in niri  Mod+Period { spawn "qr-recv"; }
+// Linux: bind in niri  Mod+Period { spawn "foot" "--app-id=qr-clip" "qr-recv"; }
 // Windows: run it, or bind to a hotkey.
 //
 // Stop conditions:
 //
-//	done     header + every chunk received -> clipboard
+//	done     header + every chunk received -> clipboard / extract
 //	no-qr    -noqr elapsed with nothing decoded
 //	timeout  -timeout elapsed
-//	cycles   sender's loop counter reached -cycles, chunks still missing
+//	cycles   sender looped -cycles times SINCE we started, chunks still missing
 //	give-up  no new chunk for -give-up
 package main
 
@@ -195,9 +195,9 @@ func run(ctx context.Context, o opts) error {
 			misses++
 		}
 		if c.Locked() {
-			if c.HaveHeader() && c.SenderCycle >= o.cycles {
+			if c.HaveHeader() && c.CyclesSeen >= o.cycles {
 				return done(ctx, ui, o.hold, c, start, extractTo, incompleteErr(fmt.Sprintf(
-					"sender looped %d× and %d/%d chunks still missing", c.SenderCycle, c.Total-c.Count(), c.Total), c))
+					"sender looped %d× since we started and %d/%d chunks still missing", c.CyclesSeen, c.Total-c.Count(), c.Total), c))
 			}
 			if time.Since(lastProgress) >= o.give {
 				return done(ctx, ui, o.hold, c, start, extractTo,

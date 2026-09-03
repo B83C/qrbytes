@@ -16,10 +16,14 @@ type Collector struct {
 	CompLen  int
 	Mode     int // wire.ModeText | wire.ModeArchive (from the header)
 
-	// SenderCycle is the highest loop counter the sender has reported in a
-	// header frame — the reliable "the sender has looped N times" signal
-	// (seq-order is meaningless once several chunks share one screenshot).
-	SenderCycle int
+	// CyclesSeen is how many times the sender has looped SINCE this collector
+	// first saw a header — the sender runs forever, so its absolute counter is
+	// meaningless. (seq-order can't tell you either once a screenshot holds a
+	// whole grid.)
+	CyclesSeen int
+
+	baseCycle int
+	sawCycle  bool
 
 	locked     bool
 	haveHeader bool
@@ -52,8 +56,12 @@ func (c *Collector) Offer(f wire.Frame) bool {
 		if h.StreamID != c.StreamID {
 			return false
 		}
-		if h.Cycle > c.SenderCycle {
-			c.SenderCycle = h.Cycle
+		if !c.sawCycle {
+			c.sawCycle = true
+			c.baseCycle = h.Cycle
+		}
+		if seen := h.Cycle - c.baseCycle; seen > c.CyclesSeen {
+			c.CyclesSeen = seen
 		}
 		if !c.haveHeader {
 			c.haveHeader = true

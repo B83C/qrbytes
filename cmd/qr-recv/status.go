@@ -43,7 +43,7 @@ func drawStatus(c *collector.Collector, start time.Time, extractTo string) {
 		total = c.Total
 	}
 
-	head := fmt.Sprintf("qr-clip %s  cyc %d  %s", id, c.SenderCycle,
+	head := fmt.Sprintf("qr-clip %s  cyc %d  %s", id, c.CyclesSeen,
 		time.Since(start).Round(time.Second))
 	if extractTo != "" {
 		head += "  → " + extractTo

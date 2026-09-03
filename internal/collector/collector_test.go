@@ -44,21 +44,30 @@ func TestHappyPath(t *testing.T) {
 	}
 }
 
-func TestSenderCycleFromHeader(t *testing.T) {
+func TestCyclesSeenIsRelative(t *testing.T) {
 	s := wire.NewStream(payload.Compress(make([]byte, 3000)), 0, 0)
 	c := New()
-	for cyc := 0; cyc <= 5; cyc++ {
+
+	// the sender has already looped 100× before we tuned in
+	f, _ := wire.Decode(s.Header(3000, 100))
+	c.Offer(f)
+	if c.CyclesSeen != 0 {
+		t.Fatalf("CyclesSeen=%d, want 0 on first sighting", c.CyclesSeen)
+	}
+
+	for cyc := 101; cyc <= 105; cyc++ {
 		f, _ := wire.Decode(s.Header(3000, cyc))
 		c.Offer(f)
 	}
-	if c.SenderCycle != 5 {
-		t.Fatalf("SenderCycle=%d want 5", c.SenderCycle)
+	if c.CyclesSeen != 5 {
+		t.Fatalf("CyclesSeen=%d want 5", c.CyclesSeen)
 	}
-	// an out-of-order stale header must not lower it
-	f, _ := wire.Decode(s.Header(3000, 2))
+
+	// a stale out-of-order header must not lower it
+	f, _ = wire.Decode(s.Header(3000, 102))
 	c.Offer(f)
-	if c.SenderCycle != 5 {
-		t.Fatalf("SenderCycle regressed to %d", c.SenderCycle)
+	if c.CyclesSeen != 5 {
+		t.Fatalf("CyclesSeen regressed to %d", c.CyclesSeen)
 	}
 }
 
