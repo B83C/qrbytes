@@ -37,6 +37,9 @@ func (c *Collector) Locked() bool { return c.locked }
 // Count is the number of distinct chunks stored.
 func (c *Collector) Count() int { return len(c.chunks) }
 
+// Has reports whether chunk seq has been received.
+func (c *Collector) Has(seq int) bool { _, ok := c.chunks[seq]; return ok }
+
 // Offer feeds one decoded frame in. It returns true if this frame added a chunk
 // not seen before.
 func (c *Collector) Offer(f wire.Frame) bool {

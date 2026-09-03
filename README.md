@@ -49,7 +49,7 @@ Frames are fixed-length binary records, base64'd for an 8-bit-clean QR. Equal
 length ⇒ every QR is the same size, so the grid never "zooms" as frames change.
 
 ```
-header : 'H' streamID(u32) totalChunks(u32) origLen(u32) compLen(u32) cycle(u32)
+header : 'H' streamID(u32) totalChunks(u32) origLen(u32) compLen(u32) cycle(u32) mode(u32)
 data   : 'D' streamID(u32) seq(u32) totalChunks(u32) chunk[chunkSize]
 ```
 
@@ -63,17 +63,31 @@ data   : 'D' streamID(u32) seq(u32) totalChunks(u32) chunk[chunkSize]
 - The grid **auto-fits the terminal** on resize. Too small for even one QR →
   it says so with the exact size needed.
 
-### Receiver stop conditions
+### Status window
+
+When `qr-recv` runs in a terminal it draws a compact live view — a progress bar
+plus a **per-chunk minimap** (`█` have · `·` missing · `▒` partial). Run it in a
+small floating terminal for a HUD-style overlay:
+
+```
+qr-clip 7deb6742  cyc 2  0:18   → /home/you/dl
+███████████░░░░░░░░░░░░░░  47/83
+██████·███·████████████████·███████·██·····
+████████████████████·███████·············
+```
+
+`-hold` (3s) keeps it up after finishing so you can read the result. With no
+terminal (`spawn "qr-recv"` directly) it runs headless and logs to stderr.
+
+### Stop conditions
 
 | Outcome  | Trigger                                              |
 |----------|-----------------------------------------------------|
-| **done** | header + every chunk received → `wl-copy` + notify   |
+| **done** | header + every chunk received → clipboard / extract  |
 | no-qr    | `-noqr` (8s) elapsed with nothing decoded            |
 | timeout  | `-timeout` (120s) elapsed                            |
 | cycles   | sender's loop counter hit `-cycles` (4), still short |
 | give-up  | no new chunk for `-give-up` (20s)                    |
-
-The failure notification lists the missing chunk indices (first 12).
 
 ## Platform notes
 
@@ -81,7 +95,6 @@ The failure notification lists the missing chunk indices (first 12).
 |-------------|------------------------------|-------------------|
 | screenshot  | `grim` per output            | Win32 BitBlt per display |
 | clipboard   | `wl-copy` / `wl-paste`       | native            |
-| notify      | `dms` (skipped if absent)    | PowerShell balloon |
 | `-float`    | zellij floating pane         | n/a (error)       |
 
 The sender's grid auto-fits the terminal on any OS. On Windows run `qr-send`
@@ -106,10 +119,24 @@ Go 1.21+. `CGO_ENABLED=0` — every target is a single static file.
 "space-q" = ["select_all", ":pipe-to qr-send -float"]
 ```
 
-**niri** — `~/.config/niri/config.kdl`, `binds { }`
+**niri** — `~/.config/niri/config.kdl`
+
 ```kdl
-Mod+Period { spawn "qr-recv"; }
+binds {
+    // run it in a small terminal so the status window shows
+    Mod+Period { spawn "foot" "--app-id=qr-clip" "qr-recv"; }
+}
+
+window-rule {
+    match app-id="qr-clip"
+    open-floating true
+    default-column-width { fixed 560 }
+    default-window-height { fixed 220 }
+    default-floating-position x=12 y=12 relative-to="top-right"
+}
 ```
+
+(`spawn "qr-recv"` on its own also works — headless, no window.)
 
 **zellij** (optional — sends the clipboard) — `keybinds { normal { } }`
 ```kdl
@@ -124,7 +151,7 @@ Keys: `q`/`esc` quit · `space` pause · `+`/`-` speed · `r` restart cycle
 |------|---------|--|
 | `-file PATH` | | read the payload from a file |
 | `-dir PATH` | | send a whole directory (tar; the receiver extracts it) |
-| `-chunk N` | 128 | compressed bytes per QR — smaller = smaller QR, more frames |
+| `-chunk N` | 128 | **density knob** — bytes per QR. Raise (e.g. `-chunk 256`) for denser codes and fewer frames; needs a bigger window. Lower for a smaller QR. |
 | `-delay D` | 1.2s | time each screen is shown |
 | `-min-delay` / `-step` | 150ms | bounds for the `+`/`-` keys |
 | `-per N` / `-cols N` | auto | cap codes per screen / force column count |
@@ -145,12 +172,11 @@ per MB. `zstd` handles source trees well; skip `node_modules`/`.git` yourself.
 ## Receiver
 
 Flags (each also an env var): `-noqr`/`QR_NOQR`, `-timeout`/`QR_TIMEOUT`,
-`-give-up`/`QR_GIVEUP`, `-cycles`/`QR_MAX_CYCLES`, `-interval`/`QR_INTERVAL`
-(grab pacing; decode overlaps it), `-output`/`QR_OUTPUT` (comma-separated
-monitor names, default all), `-out DIR` (where a `-dir` stream extracts,
-default `.`), `-quiet`/`QR_QUIET` (no notifications — they can overlay a QR
-when both ends share one screen). Durations take `8s`, `500ms`, or a bare
-number of seconds.
+`-give-up`/`QR_GIVEUP`, `-cycles`/`QR_MAX_CYCLES`, `-hold`/`QR_HOLD` (how long
+the status window lingers after finishing), `-interval`/`QR_INTERVAL` (grab
+pacing; decode overlaps it), `-output`/`QR_OUTPUT` (comma-separated monitor
+names, default all), `-out DIR` (where a `-dir` stream extracts, default `.`).
+Durations take `8s`, `500ms`, or a bare number of seconds.
 
 ## Self-test
 
@@ -158,8 +184,8 @@ number of seconds.
 scripts/selftest.sh [bytes | file]
 ```
 
-Opens `qr-send` in a `foot` window, runs `qr-recv -quiet` against the live
-screen, diffs the clipboard. Needs a running Wayland compositor.
+Opens `qr-send` in a `foot` window, runs `qr-recv` against the live screen,
+diffs the clipboard. Needs a running Wayland compositor.
 
 ## Layout
 

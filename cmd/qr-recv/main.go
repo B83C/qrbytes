@@ -39,6 +39,7 @@ type opts struct {
 	timeout  time.Duration
 	interval time.Duration
 	give     time.Duration
+	hold     time.Duration
 	cycles   int
 	outputs  []string
 	outDir   string // where to extract a -dir stream
@@ -51,10 +52,10 @@ func main() {
 	flag.DurationVar(&o.timeout, "timeout", envDur("QR_TIMEOUT", 120*time.Second), "hard cap once a stream is being received")
 	flag.DurationVar(&o.interval, "interval", envDur("QR_INTERVAL", 150*time.Millisecond), "screen-grab period")
 	flag.DurationVar(&o.give, "give-up", envDur("QR_GIVEUP", 20*time.Second), "fail if no new chunk arrives for this long")
+	flag.DurationVar(&o.hold, "hold", envDur("QR_HOLD", 3*time.Second), "keep the status window up this long after finishing")
 	flag.IntVar(&o.cycles, "cycles", envInt("QR_MAX_CYCLES", 4), "fail once the sender has looped this many times with chunks still missing")
 	flag.StringVar(&outCSV, "output", os.Getenv("QR_OUTPUT"), "comma-separated monitor names to grab (default: all)")
 	flag.StringVar(&o.outDir, "out", ".", "directory to extract into when the sender used -dir")
-	flag.BoolVar(&quietNotify, "quiet", os.Getenv("QR_QUIET") != "", "no desktop notifications (they can overlay a QR on a shared screen)")
 	flag.Parse()
 	if outCSV != "" {
 		o.outputs = strings.Split(outCSV, ",")
@@ -122,18 +123,29 @@ func run(ctx context.Context, o opts) error {
 	start := time.Now()
 	lastProgress := time.Now()
 	misses := 0
-	notifiedStream := false
+	loggedStream := false
+
+	ui := uiActive()
+	if ui {
+		logQuiet = true
+		fmt.Print(uiEnter)
+		defer fmt.Print(uiExit)
+	}
+	extractTo := ""
+	// filled in once the header says it's an archive
 
 	for {
 		elapsed := time.Since(start)
 		if !c.Locked() && elapsed >= o.noqr {
-			return fmt.Errorf("no QR code detected on screen (%s)", o.noqr)
+			return done(ctx, ui, o.hold, c, start, extractTo,
+				fmt.Errorf("no QR code detected on screen (%s)", o.noqr))
 		}
 		if elapsed >= o.timeout {
 			if c.Locked() {
-				return incompleteErr("timeout after "+o.timeout.String(), c)
+				return done(ctx, ui, o.hold, c, start, extractTo, incompleteErr("timeout after "+o.timeout.String(), c))
 			}
-			return fmt.Errorf("no QR code detected on screen (%s)", o.timeout)
+			return done(ctx, ui, o.hold, c, start, extractTo,
+				fmt.Errorf("no QR code detected on screen (%s)", o.timeout))
 		}
 
 		var img image.Image
@@ -160,13 +172,20 @@ func run(ctx context.Context, o opts) error {
 			}
 		}
 
-		if c.HaveHeader() && !notifiedStream {
-			notifiedStream = true
+		if c.HaveHeader() && !loggedStream {
+			loggedStream = true
 			logf("stream %08x — %d chunks, %d bytes", c.StreamID, c.Total, c.OrigLen)
+			if c.Mode == wire.ModeArchive {
+				extractTo, _ = filepath.Abs(o.outDir)
+			}
+		}
+
+		if ui {
+			drawStatus(c, start, extractTo)
 		}
 
 		if c.Complete() {
-			return finish(c, o.outDir)
+			return done(ctx, ui, o.hold, c, start, extractTo, extract(c, o.outDir))
 		}
 
 		if got > 0 {
@@ -176,17 +195,33 @@ func run(ctx context.Context, o opts) error {
 			misses++
 		}
 		if c.Locked() {
-			// the sender has looped enough and we're still short
 			if c.HaveHeader() && c.SenderCycle >= o.cycles {
-				return incompleteErr(fmt.Sprintf("sender looped %d× and %d/%d chunks still missing",
-					c.SenderCycle, c.Total-c.Count(), c.Total), c)
+				return done(ctx, ui, o.hold, c, start, extractTo, incompleteErr(fmt.Sprintf(
+					"sender looped %d× and %d/%d chunks still missing", c.SenderCycle, c.Total-c.Count(), c.Total), c))
 			}
-			// or frames just stopped arriving
 			if time.Since(lastProgress) >= o.give {
-				return incompleteErr(fmt.Sprintf("no new chunk in %s", o.give), c)
+				return done(ctx, ui, o.hold, c, start, extractTo,
+					incompleteErr(fmt.Sprintf("no new chunk in %s", o.give), c))
 			}
 		}
 	}
+}
+
+// done draws the final status line, holds it, and returns err (nil = success).
+func done(ctx context.Context, ui bool, hold time.Duration, c *collector.Collector, start time.Time, extractTo string, err error) error {
+	if ui {
+		drawStatus(c, start, extractTo)
+		msg := "\x1b[32m✓ done\x1b[0m"
+		if err != nil {
+			msg = "\x1b[31m✗ " + err.Error() + "\x1b[0m"
+		}
+		fmt.Print("\n\n  " + msg)
+		select {
+		case <-ctx.Done():
+		case <-time.After(hold):
+		}
+	}
+	return err
 }
 
 func hdrTag(c *collector.Collector) string {
@@ -196,12 +231,12 @@ func hdrTag(c *collector.Collector) string {
 	return " (awaiting header)"
 }
 
-func finish(c *collector.Collector, outDir string) error {
+// extract reassembles the stream and either copies it or unpacks the archive.
+func extract(c *collector.Collector, outDir string) error {
 	data, err := c.Payload()
 	if err != nil {
 		return fmt.Errorf("reassembly failed: %w", err)
 	}
-
 	if c.Mode == wire.ModeArchive {
 		n, err := archive.Unpack(data, outDir)
 		if err != nil {
@@ -209,15 +244,12 @@ func finish(c *collector.Collector, outDir string) error {
 		}
 		abs, _ := filepath.Abs(outDir)
 		logf("done — extracted %d files to %s", n, abs)
-		notify(fmt.Sprintf("done — %d files extracted to %s", n, abs), "folder", 5000)
 		return nil
 	}
-
 	if err := sys.Copy(data); err != nil {
 		return fmt.Errorf("clipboard write failed: %w", err)
 	}
 	logf("done — %d bytes copied", len(data))
-	notify(fmt.Sprintf("done — %d bytes copied to clipboard", len(data)), "content_paste", 4000)
 	return nil
 }
 
@@ -240,19 +272,16 @@ func incompleteErr(reason string, c *collector.Collector) error {
 
 func fail(msg string) {
 	fmt.Fprintln(os.Stderr, "qr-recv:", msg)
-	notify(msg, "error", 8000)
 	os.Exit(1)
 }
 
-func logf(format string, a ...any) { fmt.Fprintf(os.Stderr, "qr-recv: "+format+"\n", a...) }
+var logQuiet bool // set while the status UI owns the screen
 
-var quietNotify bool
-
-// notify is sys.Notify unless -quiet.
-func notify(body, icon string, ms int) {
-	if !quietNotify {
-		sys.Notify(body, icon, ms)
+func logf(format string, a ...any) {
+	if logQuiet {
+		return
 	}
+	fmt.Fprintf(os.Stderr, "qr-recv: "+format+"\n", a...)
 }
 
 func envDur(key string, def time.Duration) time.Duration {

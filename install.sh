@@ -63,7 +63,7 @@ case "${1:-both}" in
   *) echo "usage: $0 [sender|receiver|both]" >&2; exit 1 ;;
 esac
 
-cat <<EOF
+cat <<'EOF'
 
 Keybinds:
 
@@ -71,7 +71,16 @@ Keybinds:
     "space-q" = ["select_all", ":pipe-to qr-send -float"]
 
   niri   ~/.config/niri/config.kdl     binds { }
-    Mod+Period { spawn "qr-recv"; }
+    Mod+Period { spawn "foot" "--app-id=qr-clip" "qr-recv"; }
+
+  niri   ~/.config/niri/config.kdl     (a floating status window, top-right)
+    window-rule {
+        match app-id="qr-clip"
+        open-floating true
+        default-column-width { fixed 560 }
+        default-window-height { fixed 220 }
+        default-floating-position x=12 y=12 relative-to="top-right"
+    }
 EOF
 
 case ":$PATH:" in
