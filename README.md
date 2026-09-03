@@ -6,7 +6,7 @@ QR codes; `qr-recv` screenshots the display in a loop, decodes every code,
 reassembles over a cycle or two, and copies the result to the clipboard.
 
 Two static Go binaries, **Linux and Windows** (amd64 + arm64). On Linux the
-receiver needs `grim` + `wl-clipboard` (`dms` optional, for notifications);
+receiver needs `grim` + `wl-clipboard`;
 Windows needs nothing. The sender needs nothing on either OS.
 
 ## Quick start
@@ -63,11 +63,12 @@ data   : 'D' streamID(u32) seq(u32) totalChunks(u32) chunk[chunkSize]
 - The grid **auto-fits the terminal** on resize. Too small for even one QR →
   it says so with the exact size needed.
 
-### Status window
+### Status window & notification
 
-When `qr-recv` runs in a terminal it draws a compact live view — a progress bar
-plus a **per-chunk minimap** (`█` have · `·` missing · `▒` partial). Run it in a
-small floating terminal for a HUD-style overlay:
+A desktop notification (`org.freedesktop.Notifications`) fires when the transfer
+finishes or fails. While running, if `qr-recv` has a terminal it draws a compact
+live view — a progress bar plus a **per-chunk minimap** (`█` have · `·` missing
+· `▒` partial):
 
 ```
 qr-clip 7deb6742  cyc 2  0:18   → /home/you/dl
@@ -76,7 +77,8 @@ qr-clip 7deb6742  cyc 2  0:18   → /home/you/dl
 ████████████████████·███████·············
 ```
 
-`-hold` (3s) keeps it up after finishing so you can read the result. With no
+`-hold` (3s) keeps the window up after finishing; a negative value waits for a
+keypress. With no
 terminal (`spawn "qr-recv"` directly) it runs headless and logs to stderr.
 
 ### Stop conditions
@@ -155,10 +157,16 @@ Keys: `q`/`esc` quit · `space` pause · `+`/`-` speed · `r` restart cycle
 | `-file PATH` | | read the payload from a file |
 | `-dir PATH` | | send a whole directory (tar; the receiver extracts it) |
 | `-chunk N` | 128 | **density knob** — bytes per QR. Raise (e.g. `-chunk 256`) for denser codes and fewer frames; needs a bigger window. Lower for a smaller QR. |
+| `-gui` | | show the grid in a **graphical window** (X / Xwayland) — much denser than a terminal |
+| `-scale N` | 3 | `-gui`: pixels per QR module (lower = denser, 2 is usually still readable) |
 | `-delay D` | 1.2s | time each screen is shown |
 | `-min-delay` / `-step` | 150ms | bounds for the `+`/`-` keys |
 | `-per N` / `-cols N` | auto | cap codes per screen / force column count |
 | `-float` | | relaunch in a zellij floating pane (helix uses this; forwards the other flags) |
+
+`-gui` fits many more codes per screen than a terminal (no character-cell
+limit) — pair it with `-chunk 256` for the fewest cycles. Falls back to the
+terminal view if it can't open a window.
 
 Bigger window / smaller font ⇒ more codes per screen ⇒ fewer cycles.
 
@@ -201,7 +209,9 @@ internal/qrterm      half-block render (skip2/go-qrcode) + decode (makiuchi-d/go
 internal/screencap   screenshot -> image.Image, per output  (grim / Win32, build-tagged)
 internal/collector   reassembly, missing/cycle tracking
 internal/input       resolve stdin / file / args / clipboard
-internal/sys         clipboard + notify, per OS (sys_linux.go / sys_windows.go)
+internal/sys         clipboard write, per OS
+internal/notify      desktop notification (D-Bus, Linux)
+internal/xwin        minimal X11 window for qr-send -gui (Linux)
 scripts/selftest.sh  live end-to-end test (Linux)
 dist/*               committed prebuilt binaries (rebuild: make dist)
 ```

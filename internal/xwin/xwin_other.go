@@ -1,0 +1,16 @@
+//go:build !linux
+
+package xwin
+
+import (
+	"errors"
+	"image"
+)
+
+type Window struct{}
+
+func Open(title string) (*Window, error)  { return nil, errors.New("xwin: Linux/X11 only") }
+func (w *Window) Size() (int, int)         { return 0, 0 }
+func (w *Window) Blit(img *image.RGBA)     {}
+func (w *Window) Events() <-chan Event     { return nil }
+func (w *Window) Close()                   {}

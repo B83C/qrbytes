@@ -41,6 +41,8 @@ func main() {
 	minDelay := flag.Duration("min-delay", 150*time.Millisecond, "floor for the +/- speed keys")
 	step := flag.Duration("step", 150*time.Millisecond, "+/- key increment")
 	chunk := flag.Int("chunk", wire.DefaultChunkSize, "compressed bytes per QR (smaller = smaller QR, more frames)")
+	gui := flag.Bool("gui", false, "show the QR grid in a graphical window (denser than a terminal; needs X/Xwayland)")
+	scale := flag.Int("scale", 3, "gui: pixels per QR module")
 	relaunchMode := flag.Int("_mode", 0, "") // internal: payload mode for -float relaunch
 	flag.Parse()
 
@@ -108,6 +110,15 @@ func main() {
 		cols: 1, perData: 1,
 		delay: *delay, minDelay: *minDelay, step: *step,
 	}
+
+	if *gui {
+		if err := runGUI(m, *scale); err == nil {
+			return
+		} else {
+			fmt.Fprintln(os.Stderr, "qr-send: gui unavailable, using the terminal —", err)
+		}
+	}
+
 	if _, err := tea.NewProgram(m, tea.WithAltScreen()).Run(); err != nil {
 		die(err)
 	}

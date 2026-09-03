@@ -9,6 +9,7 @@ package qrterm
 import (
 	"fmt"
 	"image"
+	"image/color"
 	"strings"
 
 	"github.com/makiuchi-d/gozxing"
@@ -151,6 +152,77 @@ func RenderGrid(texts []string, cols int) (string, error) {
 }
 
 func dark(g grid, x, y int) bool { return x < g.n && y < g.n && g.at(x, y) }
+
+// gutterPx is the white gap between codes in a pixel grid, in modules.
+const gutterMods = 3
+
+// GridFitPx reports how many `modules`-wide QR cells at `scale` px/module fit a
+// canvas of availW × availH pixels.
+func GridFitPx(modules, scale, availW, availH int) (cols, rows int) {
+	cell := modules * scale
+	gut := gutterMods * scale
+	cols = (availW + gut) / (cell + gut)
+	rows = (availH + gut) / (cell + gut)
+	if cols < 1 {
+		cols = 1
+	}
+	if rows < 1 {
+		rows = 1
+	}
+	return cols, rows
+}
+
+// GridImage renders texts as a cols-wide grid of QR codes, each module `scale`
+// pixels, black on white.
+func GridImage(texts []string, cols, scale int) (*image.RGBA, error) {
+	if cols < 1 {
+		cols = 1
+	}
+	if scale < 1 {
+		scale = 1
+	}
+	gs := make([]grid, len(texts))
+	maxN := 0
+	for i, t := range texts {
+		g, err := encode(t)
+		if err != nil {
+			return nil, err
+		}
+		gs[i] = g
+		if g.n > maxN {
+			maxN = g.n
+		}
+	}
+	rows := (len(gs) + cols - 1) / cols
+	cell := maxN * scale
+	gut := gutterMods * scale
+	w := cols*cell + (cols-1)*gut
+	h := rows*cell + (rows-1)*gut
+
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	for i := range img.Pix {
+		img.Pix[i] = 0xff // white, opaque
+	}
+	black := color.RGBA{0, 0, 0, 255}
+	for i, g := range gs {
+		ox := (i % cols) * (cell + gut)
+		oy := (i / cols) * (cell + gut)
+		for my := 0; my < maxN; my++ {
+			for mx := 0; mx < maxN; mx++ {
+				if !dark(g, mx, my) {
+					continue
+				}
+				px0, py0 := ox+mx*scale, oy+my*scale
+				for y := py0; y < py0+scale; y++ {
+					for x := px0; x < px0+scale; x++ {
+						img.SetRGBA(x, y, black)
+					}
+				}
+			}
+		}
+	}
+	return img, nil
+}
 
 var multiReader = multiqr.NewQRCodeMultiReader()
 
