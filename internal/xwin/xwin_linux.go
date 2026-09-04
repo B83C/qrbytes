@@ -6,11 +6,21 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"io"
+	"log"
 	"sync"
 
 	"github.com/jezek/xgb"
 	"github.com/jezek/xgb/xproto"
 )
+
+func init() {
+	// xgb logs "Could not get authority info: EOF / Trying without auth" to
+	// stderr on every connect where ~/.Xauthority has no matching entry (normal
+	// on a rootless Xwayland). Silence it — a real auth failure still surfaces
+	// as an error from NewConn.
+	xgb.Logger = log.New(io.Discard, "", 0)
+}
 
 // Window is a full-screen override-redirect X11 window (no WM decoration, no
 // resizing, always on top) that you Blit *image.RGBA into. This avoids the
