@@ -147,7 +147,12 @@ func Unpack(data []byte, outDir string) (int, error) {
 			}
 			f, err := os.OpenFile(dst, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
 			if err != nil {
-				return files, err
+				// existing file may be read-only or a dir — replace it
+				os.RemoveAll(dst)
+				f, err = os.OpenFile(dst, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
+				if err != nil {
+					return files, err
+				}
 			}
 			if _, err := io.Copy(f, tr); err != nil {
 				f.Close()

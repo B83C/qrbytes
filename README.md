@@ -218,10 +218,11 @@ qr-send -dir ./myproject           # single-dir shortcut
 ```
 
 Every item is stored under its base name, so on the receiver they land
-directly in `-out` (default the current dir) — files as files, `./myproject/`
-as a folder. Duplicate base names get a `-2`, `-3` … suffix. Symlinks are
-skipped. A lot of data is a lot of frames — expect minutes per MB; skip
-`node_modules`/`.git` yourself.
+directly in `-out` — files as files, `./myproject/` as a folder. `-out` is
+created if missing (default the current dir) and **existing files are
+overwritten** (read-only ones too). Duplicate base names get a `-2`, `-3` …
+suffix. Symlinks are skipped. A lot of data is a lot of frames — expect
+minutes per MB; skip `node_modules`/`.git` yourself.
 
 ## Receiver
 
