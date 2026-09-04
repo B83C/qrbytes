@@ -197,7 +197,7 @@ Keys: `q`/`esc` quit · `space` pause · `+`/`-` speed · `r` restart cycle
 | `-dir PATH` | | send a whole directory (tar; the receiver extracts it) |
 | `-tui` | | force the terminal half-block view (default is a graphical window) |
 | `-scale N` | auto | window px per QR module — auto picks the largest at which the whole grid fits |
-| `-chunk N` | 128 | bytes per QR *when* the payload needs splitting |
+| `-chunk N` | auto | compressed bytes per QR when splitting — auto grows with payload size (up to ~2.9 KB) so a big folder is hundreds of frames, not thousands |
 | `-delay D` | 1.2s | time each screen is shown (only when cycling) |
 | `-min-delay` / `-step` | 150ms | bounds for the `+`/`-` keys |
 | `-per N` / `-cols N` | auto | cap codes per screen / force column count |
@@ -221,8 +221,12 @@ Every item is stored under its base name, so on the receiver they land
 directly in `-out` — files as files, `./myproject/` as a folder. `-out` is
 created if missing (default the current dir) and **existing files are
 overwritten** (read-only ones too). Duplicate base names get a `-2`, `-3` …
-suffix. Symlinks are skipped. A lot of data is a lot of frames — expect
-minutes per MB; skip `node_modules`/`.git` yourself.
+suffix. Symlinks are skipped.
+
+QR bandwidth is ~2 KB per frame, so a big folder is still slow — roughly a
+minute per 100 KB compressed, over one or two cycles. `qr-send` prints a
+warning past ~400 frames, and `qr-recv` stretches its hard timeout for large
+streams. Skip `node_modules`/`.git` and keep the camera steady.
 
 ## Receiver
 

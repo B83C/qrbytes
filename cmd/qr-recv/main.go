@@ -185,12 +185,21 @@ func run(ctx context.Context, o opts) error {
 			return done(ctx, ui, bar, prog, o.hold, c, start, extractTo,
 				fmt.Errorf("no QR code detected on screen (%s)", o.noqr))
 		}
-		if elapsed >= o.timeout {
+		// A big multi-hundred-frame stream legitimately takes many minutes;
+		// stretch the hard cap once we know how many chunks there are. Progress
+		// (-give-up / -cycles) still bounds a stalled transfer.
+		hardCap := o.timeout
+		if c.Total > 200 {
+			if grow := time.Duration(c.Total) * 4 * time.Second; grow > hardCap {
+				hardCap = grow
+			}
+		}
+		if elapsed >= hardCap {
 			if c.Locked() {
-				return done(ctx, ui, bar, prog, o.hold, c, start, extractTo, incompleteErr("timeout after "+o.timeout.String(), c))
+				return done(ctx, ui, bar, prog, o.hold, c, start, extractTo, incompleteErr("timeout after "+hardCap.String(), c))
 			}
 			return done(ctx, ui, bar, prog, o.hold, c, start, extractTo,
-				fmt.Errorf("no QR code detected on screen (%s)", o.timeout))
+				fmt.Errorf("no QR code detected on screen (%s)", hardCap))
 		}
 
 		var img image.Image

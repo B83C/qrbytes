@@ -116,14 +116,28 @@ func main() {
 	if *delay < *minDelay {
 		*delay = *minDelay
 	}
+
+	// Scale the chunk size with the payload unless the user pinned -chunk: a
+	// 128-byte frame turns a 1 MB folder into ~8000 tiny codes the receiver
+	// can't keep up with. The GUI re-tunes this further to fit the screen.
+	cs := *chunk
+	if cs == wire.DefaultChunkSize {
+		cs = autoChunk(len(comp))
+	}
+
 	m := model{
 		id: wire.StreamID(comp), origLen: len(raw), compLen: len(comp), src: src,
 		comp: comp, mode: mode,
 		maxPer: *maxPer, fixedCols: *fixedCols, cols: 1, perData: 1,
 		delay: *delay, minDelay: *minDelay, step: *step, scale: *scale,
 	}
-	if err := m.rebuild(*chunk); err != nil {
+	if err := m.rebuild(cs); err != nil {
 		die(err)
+	}
+	if m.total > 400 {
+		fmt.Fprintf(os.Stderr, "qr-send: %s → %d QR frames (~%s compressed). "+
+			"This is slow over QR — expect several minutes and keep the receiver aimed steadily.\n",
+			src, m.total, humanBytes(len(comp)))
 	}
 
 	if !*tui && !*float {
@@ -141,6 +155,33 @@ func main() {
 func die(err error) {
 	fmt.Fprintln(os.Stderr, "qr-send:", err)
 	os.Exit(1)
+}
+
+// autoChunk picks compressed-bytes-per-frame from the compressed size so the
+// frame count stays manageable: small payloads keep small frames (fit a small
+// terminal), large ones use near-max frames (~2.9 KB) to cut the count.
+func autoChunk(compLen int) int {
+	switch {
+	case compLen <= wire.WholeMax:
+		return wire.DefaultChunkSize // fits one 'W' frame anyway
+	case compLen <= 8<<10:
+		return 256
+	case compLen <= 64<<10:
+		return 1024
+	default:
+		return wire.WholeMax // ~2940 B — the most a single QR holds
+	}
+}
+
+func humanBytes(n int) string {
+	switch {
+	case n >= 1<<20:
+		return fmt.Sprintf("%.1f MB", float64(n)/(1<<20))
+	case n >= 1<<10:
+		return fmt.Sprintf("%.0f KB", float64(n)/(1<<10))
+	default:
+		return fmt.Sprintf("%d B", n)
+	}
 }
 
 // allExist reports whether every arg names something on disk (so the args are

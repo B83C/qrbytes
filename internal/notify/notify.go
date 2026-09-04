@@ -7,11 +7,12 @@ package notify
 type Progress struct{ id uint32 }
 
 // Show updates the notification with summary/body (creating it on first call).
-// The toast is short-lived; call Show often as progress changes.
-func (p *Progress) Show(summary, body string) { p.id = show(p.id, summary, body, false, 4000) }
+// It stays up while the transfer runs (0 = no expiry); the caller refreshes it
+// as progress changes and replaces it with Done at the end.
+func (p *Progress) Show(summary, body string) { p.id = show(p.id, summary, body, false, 0) }
 
-// Done posts the final line and lets it linger a few seconds, then it expires
-// on its own. ok=false marks a failure (same short lifetime — no sticky toast).
+// Done posts the final line with a short expiry so it clears on its own.
+// ok=false marks a failure (same short lifetime — no sticky toast).
 func (p *Progress) Done(summary, body string, ok bool) {
 	p.id = show(p.id, summary, body, false, 6000)
 }

@@ -171,13 +171,11 @@ func fitScale(modules, aw, ah int) int {
 	return s
 }
 
-// fitDense rechunks m so the whole payload (header + all data) sits on one
-// screen using as few, and as large, QR codes as fit. Returns the module scale.
+// fitDense rechunks m for the fewest, largest QR codes. If the whole payload
+// fits one screen it does; otherwise it packs the grid with the biggest chunks
+// that still leave a scannable module size and cycles — never thousands of
+// tiny codes, which the receiver can't keep up with. Returns the module scale.
 func fitDense(m *model, aw, ah, forceScale int) int {
-
-	best := -1
-	bestScale := 3
-	// try scales high→low; at each, binary-search the chunk size
 	scales := []int{}
 	if forceScale > 0 {
 		scales = []int{forceScale}
@@ -215,12 +213,37 @@ func fitDense(m *model, aw, ah, forceScale int) int {
 		if m.modules*s <= aw && m.modules*s <= ah && cols*rows >= m.total+1 {
 			return s // largest scale that fits everything on one screen
 		}
-		if best < 0 {
-			best, bestScale = lo, s
+	}
+
+	// Doesn't fit one screen → will cycle. Choose the chunk size that minimises
+	// the number of *screens* to show (total frames ÷ codes per screen), not
+	// just the number of frames — a huge chunk means one giant code per screen
+	// and the cycle takes forever. Try the scannable scales, pick the best.
+	bestChunk, bestScale, bestScreens := wire.DefaultChunkSize, 4, 1<<30
+	for s := 8; s >= 3; s-- {
+		lo, hi := 64, wire.WholeMax
+		for lo < hi {
+			cs := (lo + hi + 1) / 2
+			m.rebuild(cs)
+			cols, rows := qrterm.GridFitPx(m.modules, s, aw, ah)
+			if m.modules*s <= aw && m.modules*s <= ah && cols*rows >= 2 {
+				lo = cs
+			} else {
+				hi = cs - 1
+			}
+		}
+		m.rebuild(lo)
+		cols, rows := qrterm.GridFitPx(m.modules, s, aw, ah)
+		per := cols*rows - 1 // one cell is the header
+		if per < 1 || m.modules*s > aw || m.modules*s > ah {
+			continue
+		}
+		screens := (m.total + per - 1) / per
+		if screens < bestScreens {
+			bestChunk, bestScale, bestScreens = lo, s, screens
 		}
 	}
-	// nothing fits one screen — pack as densely as we can and cycle
-	m.rebuild(best)
+	m.rebuild(bestChunk)
 	return bestScale
 }
 

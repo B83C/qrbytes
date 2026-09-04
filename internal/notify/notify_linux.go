@@ -13,8 +13,9 @@ func obj() (dbus.BusObject, bool) {
 }
 
 // show posts (replaces_id=id) or updates a notification and returns its id.
-// timeoutMS is a hint; the daemon may clamp it. Always normal urgency so no
-// daemon pins it open.
+// timeoutMS: 0 = the progress toast (stays up, refreshed by the caller);
+// >0 = the final toast (expires on its own). Normal urgency so no daemon pins
+// it open; only the final one is marked transient / history-skippable.
 func show(id uint32, summary, body string, urgent bool, timeoutMS int32) uint32 {
 	o, ok := obj()
 	if !ok {
@@ -22,9 +23,11 @@ func show(id uint32, summary, body string, urgent bool, timeoutMS int32) uint32 
 	}
 	hints := map[string]dbus.Variant{
 		"urgency":                         dbus.MakeVariant(byte(1)),
-		"transient":                       dbus.MakeVariant(true),
 		"suppress-sound":                  dbus.MakeVariant(true),
 		"x-canonical-private-synchronous": dbus.MakeVariant("qr-clip"),
+	}
+	if timeoutMS > 0 {
+		hints["transient"] = dbus.MakeVariant(true)
 	}
 	call := o.Call("org.freedesktop.Notifications.Notify", 0,
 		"qr-clip", id, "", summary, body, []string{}, hints, timeoutMS)
