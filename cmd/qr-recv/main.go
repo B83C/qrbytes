@@ -1,8 +1,12 @@
 // Command qr-recv screenshots each monitor in a loop, decodes a cycling qr-send
 // stream, reassembles it, and copies the result to the clipboard (or extracts a
-// -dir archive). In a terminal it draws a live progress view.
+// -dir archive).
 //
-// Linux: bind in niri  Mod+Period { spawn "foot" "--app-id=qr-clip" "qr-recv"; }
+// Progress: a transient desktop notification (top corner, updated in place,
+// expires on its own). Run it in a terminal, or pass -wrap, for the full
+// bar + per-chunk minimap view instead.
+//
+// Linux: bind in niri  Mod+Period { spawn "qr-recv"; }
 // Windows: run it, or bind to a hotkey.
 //
 // Stop conditions:
@@ -57,7 +61,8 @@ func main() {
 	flag.IntVar(&o.cycles, "cycles", envInt("QR_MAX_CYCLES", 8), "fail once the sender has looped this many times with chunks still missing")
 	flag.StringVar(&outCSV, "output", os.Getenv("QR_OUTPUT"), "comma-separated monitor names to grab (default: all)")
 	flag.StringVar(&o.outDir, "out", ".", "directory to extract into when the sender used -dir")
-	flag.BoolVar(&nowrap, "nowrap", false, "don't re-exec in a terminal for the status view (run headless)")
+	flag.BoolVar(&wrap, "wrap", false, "re-exec in a small terminal for the full status view (default: a transient notification)")
+	flag.BoolVar(&nowrap, "nowrap", false, "deprecated no-op (headless notification is the default)")
 	flag.Parse()
 	if outCSV != "" {
 		o.outputs = strings.Split(outCSV, ",")
@@ -67,9 +72,10 @@ func main() {
 		fail(err.Error())
 	}
 
-	// no terminal (niri keybind)? re-exec inside a small one so the status
-	// view shows. QR_NOWRAP / -nowrap keeps it headless.
-	if os.Getenv("QR_NOWRAP") == "" && !nowrap {
+	// Started without a terminal (niri keybind): progress goes to a transient
+	// desktop notification, updated in place — no window, no terminal re-exec.
+	// -wrap / QR_WRAP restores the old "re-exec in a small terminal" behaviour.
+	if wrap || os.Getenv("QR_WRAP") != "" {
 		relaunchInTerminal()
 	}
 
@@ -139,20 +145,36 @@ func run(ctx context.Context, o opts) error {
 		fmt.Print(uiEnter)
 		defer fmt.Print(uiExit)
 	}
+
+	// No terminal → a transient desktop notification, refreshed as chunks land.
+	var prog *notify.Progress
+	var lastNote time.Time
+	if !ui {
+		prog = &notify.Progress{}
+		prog.Show("qr-clip", "scanning for a QR code…")
+	}
+	note := func(force bool) {
+		if prog == nil || (!force && time.Since(lastNote) < 700*time.Millisecond) {
+			return
+		}
+		lastNote = time.Now()
+		prog.Show("qr-clip — receiving", noteBody(c))
+	}
+
 	extractTo := ""
 	// filled in once the header says it's an archive
 
 	for {
 		elapsed := time.Since(start)
 		if !c.Locked() && elapsed >= o.noqr {
-			return done(ctx, ui, o.hold, c, start, extractTo,
+			return done(ctx, ui, prog, o.hold, c, start, extractTo,
 				fmt.Errorf("no QR code detected on screen (%s)", o.noqr))
 		}
 		if elapsed >= o.timeout {
 			if c.Locked() {
-				return done(ctx, ui, o.hold, c, start, extractTo, incompleteErr("timeout after "+o.timeout.String(), c))
+				return done(ctx, ui, prog, o.hold, c, start, extractTo, incompleteErr("timeout after "+o.timeout.String(), c))
 			}
-			return done(ctx, ui, o.hold, c, start, extractTo,
+			return done(ctx, ui, prog, o.hold, c, start, extractTo,
 				fmt.Errorf("no QR code detected on screen (%s)", o.timeout))
 		}
 
@@ -191,9 +213,10 @@ func run(ctx context.Context, o opts) error {
 		if ui {
 			drawStatus(c, start, extractTo)
 		}
+		note(got > 0)
 
 		if c.Complete() {
-			return done(ctx, ui, o.hold, c, start, extractTo, extract(c, o.outDir))
+			return done(ctx, ui, prog, o.hold, c, start, extractTo, extract(c, o.outDir))
 		}
 
 		if got > 0 {
@@ -207,28 +230,32 @@ func run(ctx context.Context, o opts) error {
 			// then stalled — the grid decoder misses a few codes per grab, so
 			// give the cycle a chance to bring the stragglers around.
 			if c.HaveHeader() && c.CyclesSeen >= o.cycles {
-				return done(ctx, ui, o.hold, c, start, extractTo, incompleteErr(fmt.Sprintf(
+				return done(ctx, ui, prog, o.hold, c, start, extractTo, incompleteErr(fmt.Sprintf(
 					"sender looped %d× and %d/%d chunks still missing", c.CyclesSeen, c.Total-c.Count(), c.Total), c))
 			}
 			if c.CyclesSeen >= 1 && time.Since(lastProgress) >= o.give {
-				return done(ctx, ui, o.hold, c, start, extractTo,
+				return done(ctx, ui, prog, o.hold, c, start, extractTo,
 					incompleteErr(fmt.Sprintf("stalled — no new chunk for %s after a full cycle", o.give), c))
 			}
 		}
 	}
 }
 
-// done draws the final status line, fires a desktop notification, holds the
-// window, and returns err (nil = success).
-func done(ctx context.Context, ui bool, hold time.Duration, c *collector.Collector, start time.Time, extractTo string, err error) error {
-	if err == nil {
-		if c.Mode == wire.ModeArchive {
-			notify.Send("qr-clip: received", "extracted to "+extractTo, false)
-		} else {
-			notify.Send("qr-clip: received", fmt.Sprintf("%d bytes on the clipboard", c.OrigLen), false)
+// done posts the final status (terminal line and/or notification) and returns
+// err (nil = success). The notification is transient — it expires on its own.
+func done(ctx context.Context, ui bool, prog *notify.Progress, hold time.Duration, c *collector.Collector, start time.Time, extractTo string, err error) error {
+	if prog != nil {
+		switch {
+		case err == nil && c.Mode == wire.ModeArchive:
+			prog.Done("qr-clip ✓ received", "extracted to "+extractTo, true)
+		case err == nil:
+			prog.Done("qr-clip ✓ received", fmt.Sprintf("%d bytes on the clipboard", c.OrigLen), true)
+		case !c.Locked():
+			// never saw a QR — don't leave a toast about it
+			prog.Close()
+		default:
+			prog.Done("qr-clip ✗ failed", err.Error(), false)
 		}
-	} else {
-		notify.Send("qr-clip: failed", err.Error(), true)
 	}
 
 	if ui {
@@ -249,6 +276,21 @@ func done(ctx context.Context, ui bool, hold time.Duration, c *collector.Collect
 		}
 	}
 	return err
+}
+
+// noteBody is the one-line progress string shown in the notification.
+func noteBody(c *collector.Collector) string {
+	if !c.Locked() {
+		return "scanning for a QR code…"
+	}
+	if !c.HaveHeader() {
+		return fmt.Sprintf("%d chunks — waiting for the header", c.Count())
+	}
+	pct := 0
+	if c.Total > 0 {
+		pct = c.Count() * 100 / c.Total
+	}
+	return fmt.Sprintf("%d / %d chunks  (%d%%) · pass %d", c.Count(), c.Total, pct, c.CyclesSeen)
 }
 
 func hdrTag(c *collector.Collector) string {
@@ -303,6 +345,7 @@ func fail(msg string) {
 }
 
 var logQuiet bool // set while the status UI owns the screen
+var wrap bool
 var nowrap bool
 
 func logf(format string, a ...any) {

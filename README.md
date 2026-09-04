@@ -74,13 +74,17 @@ data   : 'D' streamID seq totalChunks chunk[chunkSize]                   (fixed 
   `q` / `esc`, the window's close button, or `Ctrl-C` in the launching shell;
   `-tui` forces the terminal half-block renderer instead.
 
-### Status window & notification
+### Progress
 
-A desktop notification (`org.freedesktop.Notifications`) fires when the transfer
-finishes or fails — and expires on its own (5s / 8s), no click needed. While
-running, if `qr-recv` has a terminal it draws a compact
-live view — a progress bar plus a **per-chunk minimap** (`█` have · `·` missing
-· `▒` partial):
+By default `qr-recv` reports through **one transient desktop notification**
+(`org.freedesktop.Notifications`) in a screen corner, updated in place —
+`3 / 8 chunks (37%) · pass 2` → `✓ received — N bytes on the clipboard` — and
+it expires on its own (a few seconds), no click, no pile-up. A run that never
+sees a QR closes the toast silently.
+
+Run `qr-recv` **in a terminal**, or pass **`-wrap`** (re-execs in a small
+`foot`/`kitty`/… window), for the full view — a progress bar plus a **per-chunk
+minimap** (`█` have · `·` missing · `▒` partial):
 
 ```
 qr-clip 7deb6742  cyc 2  0:18   → /home/you/dl
@@ -89,9 +93,8 @@ qr-clip 7deb6742  cyc 2  0:18   → /home/you/dl
 ████████████████████·███████·············
 ```
 
-`-hold` (3s) keeps the window up after finishing; a negative value waits for a
-keypress. With no
-terminal (`spawn "qr-recv"` directly) it runs headless and logs to stderr.
+`-hold` (3s) keeps that window up after finishing; a negative value waits for a
+keypress. Off Linux there's no notification backend, so use a terminal / `-wrap`.
 
 ### Stop conditions
 
@@ -139,8 +142,14 @@ Go 1.21+. `CGO_ENABLED=0` — every target is a single static file.
 binds {
     Mod+Period { spawn "qr-recv"; }
 }
+```
 
-// float the status window in the top-right corner
+Progress shows up as a corner notification — no window, no config. Pass
+`-wrap` (or set `QR_WRAP`) if you'd rather it re-exec in a small terminal
+(foot / kitty / alacritty / wezterm / ghostty, app-id `qr-clip`); then this
+window-rule floats it top-right:
+
+```kdl
 window-rule {
     match app-id="qr-clip"
     open-floating true
@@ -149,11 +158,6 @@ window-rule {
     default-floating-position x=12 y=12 relative-to="top-right"
 }
 ```
-
-Started without a terminal, `qr-recv` re-execs itself inside one (foot / kitty /
-alacritty / wezterm / ghostty) with app-id `qr-clip`, so the status view is
-visible and the window-rule can place it. `-nowrap` / `QR_NOWRAP` runs it
-headless instead.
 
 **zellij** (optional — sends the clipboard) — `keybinds { normal { } }`
 ```kdl
@@ -197,9 +201,10 @@ per MB. `zstd` handles source trees well; skip `node_modules`/`.git` yourself.
 
 Flags (each also an env var): `-noqr`/`QR_NOQR`, `-timeout`/`QR_TIMEOUT`,
 `-give-up`/`QR_GIVEUP`, `-cycles`/`QR_MAX_CYCLES`, `-hold`/`QR_HOLD` (how long
-the status window lingers after finishing), `-interval`/`QR_INTERVAL` (grab
+the terminal view lingers after finishing), `-interval`/`QR_INTERVAL` (grab
 pacing; decode overlaps it), `-output`/`QR_OUTPUT` (comma-separated monitor
-names, default all), `-out DIR` (where a `-dir` stream extracts, default `.`).
+names, default all), `-out DIR` (where a `-dir` stream extracts, default `.`),
+`-wrap`/`QR_WRAP` (re-exec in a small terminal instead of a notification).
 Durations take `8s`, `500ms`, or a bare number of seconds.
 
 ## Self-test
@@ -223,7 +228,7 @@ internal/screencap   screenshot -> image.Image, per output  (grim / Win32, build
 internal/collector   reassembly, missing/cycle tracking
 internal/input       resolve stdin / file / args / clipboard
 internal/sys         clipboard write, per OS
-internal/notify      desktop notification (D-Bus, Linux)
+internal/notify      transient progress notification (D-Bus, Linux)
 internal/xwin        minimal X11 window for qr-send -gui (Linux)
 scripts/selftest.sh  live end-to-end test (Linux)
 dist/*               committed prebuilt binaries (rebuild: make dist)
