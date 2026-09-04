@@ -23,9 +23,14 @@ func init() {
 	xgb.Logger = log.New(io.Discard, "", 0)
 }
 
-// Window is a full-screen override-redirect X11 window (no WM decoration, no
-// resizing, always on top) that you Blit *image.RGBA into. This avoids the
-// compositor tiling/resizing/clipping the QR display.
+// Window is a fullscreen X11 window (via _NET_WM_STATE_FULLSCREEN) that you
+// Blit *image.RGBA into.
+//
+// It is a normal managed window, not override-redirect: override-redirect made
+// some window managers treat it like a popup menu and dismiss it on focus-out
+// or an outside click, and made others (niri via xwayland-satellite) tile it.
+// A managed fullscreen window keeps focus, so `q` / `esc` work, and every WM
+// knows how to make it cover the screen.
 type Window struct {
 	c      *xgb.Conn
 	win    xproto.Window
@@ -36,6 +41,9 @@ type Window struct {
 	maxReq int
 	events chan Event
 	done   chan struct{}
+
+	wmProtocols xproto.Atom
+	wmDelete    xproto.Atom
 
 	mu      sync.Mutex
 	last    *image.RGBA // most recent frame, for cheap Expose repaints
@@ -67,10 +75,8 @@ func Open(title string) (*Window, error) {
 		return nil, fmt.Errorf("xwin: X connection not usable: %w", err)
 	}
 
-	// Cover one monitor — the one under the pointer. A window the size of the
-	// whole multi-head area gets managed/tiled by some compositors (niri via
-	// xwayland-satellite), which defeats the override-redirect. Fall back to
-	// the reported screen at 0,0 (correct for a single-headed X server).
+	// Pre-fullscreen geometry: the monitor under the pointer, so the WM picks
+	// that screen to fullscreen onto. Fall back to the reported screen.
 	ox, oy, w, h := pointerMonitor(c, screen.Root)
 	if w <= 0 || h <= 0 {
 		ox, oy = 0, 0
@@ -84,34 +90,55 @@ func Open(title string) (*Window, error) {
 	xproto.CreateWindow(c, screen.RootDepth, wid, screen.Root,
 		int16(ox), int16(oy), uint16(w), uint16(h), 0,
 		xproto.WindowClassInputOutput, screen.RootVisual,
-		xproto.CwBackPixel|xproto.CwOverrideRedirect|xproto.CwEventMask,
+		xproto.CwBackPixel|xproto.CwEventMask,
 		[]uint32{
 			screen.WhitePixel,
-			1, // override-redirect: bypass the window manager
-			uint32(xproto.EventMaskExposure | xproto.EventMaskKeyPress),
+			uint32(xproto.EventMaskExposure | xproto.EventMaskKeyPress |
+				xproto.EventMaskStructureNotify),
 		})
 
 	xproto.ChangeProperty(c, xproto.PropModeReplace, wid, xproto.AtomWmName,
 		xproto.AtomString, 8, uint32(len(title)), []byte(title))
-	// NOT "qr-clip": that app-id is the receiver's status window, and a niri
-	// window-rule matching it would pull this override-redirect window under
-	// management (tiled / resized / clipped), which is exactly what we avoid.
 	class := "qr-send\x00qr-send\x00"
 	xproto.ChangeProperty(c, xproto.PropModeReplace, wid, xproto.AtomWmClass,
 		xproto.AtomString, 8, uint32(len(class)), []byte(class))
+
+	// Close cleanly: ask the WM to send WM_DELETE_WINDOW instead of killing the
+	// connection.
+	wmProtocols := internAtom(c, "WM_PROTOCOLS")
+	wmDelete := internAtom(c, "WM_DELETE_WINDOW")
+	if wmProtocols != 0 && wmDelete != 0 {
+		xproto.ChangeProperty(c, xproto.PropModeReplace, wid, wmProtocols,
+			xproto.AtomAtom, 32, 1, atomBytes(wmDelete))
+	}
+
+	// Fullscreen: set the state property before mapping (WMs that read it at
+	// map time), and send the client message after (WMs that need the request).
+	netState := internAtom(c, "_NET_WM_STATE")
+	netFull := internAtom(c, "_NET_WM_STATE_FULLSCREEN")
+	if netState != 0 && netFull != 0 {
+		xproto.ChangeProperty(c, xproto.PropModeReplace, wid, netState,
+			xproto.AtomAtom, 32, 1, atomBytes(netFull))
+	}
 
 	gc, _ := xproto.NewGcontextId(c)
 	xproto.CreateGC(c, gc, xproto.Drawable(wid), 0, nil)
 
 	xproto.MapWindow(c, wid)
-	xproto.ConfigureWindow(c, wid, xproto.ConfigWindowStackMode,
-		[]uint32{uint32(xproto.StackModeAbove)})
-	// grab the keyboard so q / esc work without focus
-	xproto.GrabKeyboard(c, true, wid, xproto.TimeCurrentTime,
-		xproto.GrabModeAsync, xproto.GrabModeAsync)
 
-	// Round-trip again: a bad depth or an over-large window surfaces now, while
-	// the terminal fallback is still on the table.
+	if netState != 0 && netFull != 0 {
+		ev := xproto.ClientMessageEvent{
+			Format: 32, Window: wid, Type: netState,
+			Data: xproto.ClientMessageDataUnionData32New(
+				[]uint32{1 /* _NET_WM_STATE_ADD */, uint32(netFull), 0, 1, 0}),
+		}
+		xproto.SendEvent(c, false, screen.Root,
+			uint32(xproto.EventMaskSubstructureNotify|xproto.EventMaskSubstructureRedirect),
+			string(ev.Bytes()))
+	}
+
+	// Round-trip: a bad depth or an over-large window surfaces now, while the
+	// terminal fallback is still on the table.
 	if _, err := xproto.GetInputFocus(c).Reply(); err != nil {
 		return nil, fmt.Errorf("xwin: window setup failed: %w", err)
 	}
@@ -119,8 +146,9 @@ func Open(title string) (*Window, error) {
 	win := &Window{
 		c: c, win: wid, gc: gc, depth: screen.RootDepth,
 		w: w, h: h,
+		wmProtocols: wmProtocols, wmDelete: wmDelete,
 		maxReq: int(setup.MaximumRequestLength) * 4,
-		events: make(chan Event, 8),
+		events: make(chan Event, 64),
 		done:   make(chan struct{}),
 	}
 	if win.maxReq < 1<<16 {
@@ -132,8 +160,12 @@ func Open(title string) (*Window, error) {
 	return win, nil
 }
 
-// Size is the fixed full-screen size.
-func (w *Window) Size() (int, int) { return w.w, w.h }
+// Size is the current window size (the WM may adjust it when it fullscreens us).
+func (w *Window) Size() (int, int) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.w, w.h
+}
 
 func (w *Window) Events() <-chan Event { return w.events }
 
@@ -160,7 +192,6 @@ func (w *Window) Close() {
 	default:
 		close(w.done)
 	}
-	xproto.UngrabKeyboard(w.c, xproto.TimeCurrentTime)
 	xproto.DestroyWindow(w.c, w.win)
 	w.c.Close()
 }
@@ -189,16 +220,20 @@ func (w *Window) Blit(img *image.RGBA) {
 }
 
 func (w *Window) paint(img *image.RGBA) {
+	w.mu.Lock()
+	ww, wh := w.w, w.h
+	w.mu.Unlock()
+
 	iw := img.Rect.Dx()
 	ih := img.Rect.Dy()
-	if iw > w.w {
-		iw = w.w
+	if iw > ww {
+		iw = ww
 	}
-	if ih > w.h {
-		ih = w.h
+	if ih > wh {
+		ih = wh
 	}
-	ox := (w.w - iw) / 2
-	oy := (w.h - ih) / 2
+	ox := (ww - iw) / 2
+	oy := (wh - ih) / 2
 
 	buf := make([]byte, iw*ih*4)
 	for y := 0; y < ih; y++ {
@@ -215,7 +250,7 @@ func (w *Window) paint(img *image.RGBA) {
 
 	// clear then paint (so a smaller frame doesn't leave stale pixels)
 	xproto.PolyFillRectangle(w.c, xproto.Drawable(w.win), w.whiteGC(),
-		[]xproto.Rectangle{{X: 0, Y: 0, Width: uint16(w.w), Height: uint16(w.h)}})
+		[]xproto.Rectangle{{X: 0, Y: 0, Width: uint16(ww), Height: uint16(wh)}})
 
 	rowBytes := iw * 4
 	rowsPerReq := (w.maxReq - 28) / rowBytes
@@ -265,8 +300,23 @@ func (w *Window) loop() {
 		switch e := ev.(type) {
 		case xproto.ExposeEvent:
 			w.emit(Event{Kind: Resize}) // ask for a repaint
+		case xproto.ConfigureNotifyEvent:
+			// the WM sized us to the real fullscreen area — track it so the
+			// image stays centred.
+			if int(e.Width) > 0 && int(e.Height) > 0 {
+				w.mu.Lock()
+				w.w, w.h = int(e.Width), int(e.Height)
+				w.mu.Unlock()
+				w.emit(Event{Kind: Resize})
+			}
 		case xproto.KeyPressEvent:
 			w.emit(Event{Kind: Key, Rune: keysym(w.c, e.Detail, e.State)})
+		case xproto.ClientMessageEvent:
+			if e.Type == w.wmProtocols && len(e.Data.Data32) > 0 &&
+				xproto.Atom(e.Data.Data32[0]) == w.wmDelete {
+				w.emit(Event{Kind: Close})
+				return
+			}
 		case xproto.DestroyNotifyEvent:
 			w.emit(Event{Kind: Close})
 			return
@@ -275,11 +325,34 @@ func (w *Window) loop() {
 }
 
 func (w *Window) emit(e Event) {
+	if e.Kind == Resize {
+		// a repaint request — fine to drop if one is already queued
+		select {
+		case w.events <- e:
+		case <-w.done:
+		default:
+		}
+		return
+	}
+	// keys and close must not be lost
 	select {
 	case w.events <- e:
 	case <-w.done:
-	default:
 	}
+}
+
+// internAtom returns the atom for name, or 0 on failure.
+func internAtom(c *xgb.Conn, name string) xproto.Atom {
+	r, err := xproto.InternAtom(c, false, uint16(len(name)), name).Reply()
+	if err != nil || r == nil {
+		return 0
+	}
+	return r.Atom
+}
+
+// atomBytes encodes one atom as a 32-bit property value.
+func atomBytes(a xproto.Atom) []byte {
+	return []byte{byte(a), byte(a >> 8), byte(a >> 16), byte(a >> 24)}
 }
 
 // pointerMonitor returns the position and size of the RandR output under the

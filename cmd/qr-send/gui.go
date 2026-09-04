@@ -4,6 +4,9 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
 	"golang.org/x/image/font"
@@ -97,8 +100,16 @@ func runGUI(m model) error {
 	defer warm.Stop()
 	paused := false
 
+	// Ctrl-C from the launching shell always closes it, even if the X keyboard
+	// grab (for q / esc) was refused by the server.
+	sigc := make(chan os.Signal, 1)
+	signal.Notify(sigc, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(sigc)
+
 	for {
 		select {
+		case <-sigc:
+			return nil
 		case <-warm.C:
 			if time.Now().After(warmEnd) {
 				warm.Stop()

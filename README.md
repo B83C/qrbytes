@@ -65,13 +65,14 @@ data   : 'D' streamID seq totalChunks chunk[chunkSize]                   (fixed 
   how many passes have gone by without guessing from frame order.
 - data QRs are fixed-length (last chunk zero-padded) so every code is the same
   size and the grid never "zooms".
-- The graphical window is **full-screen and borderless** (bypasses the WM, so
-  nothing tiles or clips it) with a one-line status caption at the top. It
+- The graphical window is a **managed fullscreen window**
+  (`_NET_WM_STATE_FULLSCREEN`) with a one-line status caption at the top. It
   **scales the QR to fill the monitor** (the one under the mouse pointer on a
   multi-head desktop), cycles the grid forever, and **re-shuffles the code
   layout each frame** so a decoder that missed a few last grab groups them
-  differently next time. `-scale N` overrides the auto size. `q`/`esc` closes
-  it; `-tui` forces the terminal half-block renderer instead.
+  differently next time. `-scale N` overrides the auto size. Close it with
+  `q` / `esc`, the window's close button, or `Ctrl-C` in the launching shell;
+  `-tui` forces the terminal half-block renderer instead.
 
 ### Status window & notification
 
