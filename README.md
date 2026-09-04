@@ -83,18 +83,17 @@ data   : 'D' streamID seq totalChunks chunk[chunkSize]                   (fixed 
 
 ### Progress
 
-Run without a terminal, `qr-recv` shows:
+Run without a terminal, `qr-recv` reports through **one transient desktop
+notification** (`org.freedesktop.Notifications`), updated in place —
+`3 / 8 chunks (37%) · pass 2` → `✓ received — 8 files → …` — expiring on its
+own (a few seconds), no click, no pile-up. A run that never sees a QR closes
+the toast silently.
 
-- **a thin line across the top of the monitor** (X/Xwayland) — full width is
-  the whole transfer, received chunks turn **green**, missing stays **red**;
-  it goes all-green for a beat on success, then vanishes.
-- **one transient desktop notification** (`org.freedesktop.Notifications`),
-  updated in place — `3 / 8 chunks (37%) · pass 2` → `✓ received — 8 files → …`
-  — expiring on its own (a few seconds), no click, no pile-up.
-
-A run that never sees a QR closes the toast silently. The line needs an X
-connection; without one (or when a compositor won't composite an unmanaged
-strip) the notification alone carries the progress.
+`-bar` adds a **thin line across the top of the monitor** (X/Xwayland) — full
+width is the whole transfer, received chunks turn **green**, missing stays
+**red**, all-green for a beat on success. Off by default: some compositors
+(niri via xwayland-satellite) manage the strip as a real window instead of an
+overlay.
 
 Run `qr-recv` **in a terminal**, or pass **`-wrap`** (re-execs in a small
 `foot`/`kitty`/… window), for the full view — a progress bar plus a **per-chunk
@@ -230,8 +229,9 @@ Flags (each also an env var): `-noqr`/`QR_NOQR`, `-timeout`/`QR_TIMEOUT`,
 `-give-up`/`QR_GIVEUP`, `-cycles`/`QR_MAX_CYCLES`, `-hold`/`QR_HOLD` (how long
 the terminal view lingers after finishing), `-interval`/`QR_INTERVAL` (grab
 pacing; decode overlaps it), `-output`/`QR_OUTPUT` (comma-separated monitor
-names, default all), `-out DIR` (where a `-dir` stream extracts, default `.`),
-`-wrap`/`QR_WRAP` (re-exec in a small terminal instead of a notification).
+names, default all), `-out DIR` (where files/dirs extract, default `.`),
+`-wrap`/`QR_WRAP` (re-exec in a small terminal instead of a notification),
+`-bar` (extra thin progress line on screen).
 Durations take `8s`, `500ms`, or a bare number of seconds.
 
 ## Self-test

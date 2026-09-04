@@ -63,6 +63,7 @@ func main() {
 	flag.StringVar(&outCSV, "output", os.Getenv("QR_OUTPUT"), "comma-separated monitor names to grab (default: all)")
 	flag.StringVar(&o.outDir, "out", ".", "directory to extract into when the sender used -dir")
 	flag.BoolVar(&wrap, "wrap", false, "re-exec in a small terminal for the full status view (default: a transient notification)")
+	flag.BoolVar(&barFlag, "bar", false, "also draw a thin progress line at the top of the screen (X11; some compositors mismanage it)")
 	flag.BoolVar(&nowrap, "nowrap", false, "deprecated no-op (headless notification is the default)")
 	flag.Parse()
 	if outCSV != "" {
@@ -147,16 +148,19 @@ func run(ctx context.Context, o opts) error {
 		defer fmt.Print(uiExit)
 	}
 
-	// No terminal → a thin on-screen progress line (green = received, red =
-	// missing) plus a compact transient notification. The line needs X/Xwayland;
-	// without it the notification carries the progress text too.
+	// No terminal → a compact transient notification, refreshed as chunks land.
+	// -bar additionally draws a thin progress line at the top of the screen
+	// (off by default: some compositors, e.g. niri via xwayland-satellite,
+	// manage the override-redirect strip as a real window).
 	var bar *xwin.Bar
 	var prog *notify.Progress
 	var lastNote time.Time
 	if !ui {
-		if b, err := xwin.OpenBar(4); err == nil {
-			bar = b
-			defer bar.Close()
+		if barFlag {
+			if b, err := xwin.OpenBar(4); err == nil {
+				bar = b
+				defer bar.Close()
+			}
 		}
 		prog = &notify.Progress{}
 		prog.Show("qr-clip", "scanning for a QR code…")
@@ -165,8 +169,6 @@ func run(ctx context.Context, o opts) error {
 		if bar != nil {
 			bar.Set(c.Count(), c.Total)
 		}
-		// The notification is the reliable channel — keep it current even when
-		// the on-screen line is up (some compositors don't composite the line).
 		if prog == nil || (!force && time.Since(lastNote) < 900*time.Millisecond) {
 			return
 		}
@@ -384,6 +386,7 @@ func fail(msg string) {
 
 var logQuiet bool // set while the status UI owns the screen
 var wrap bool
+var barFlag bool
 var nowrap bool
 
 func logf(format string, a ...any) {
