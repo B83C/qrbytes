@@ -24,6 +24,32 @@ func TestEncodeRasterDecode(t *testing.T) {
 	}
 }
 
+// a lone whole-payload QR centred on a screen-sized white canvas — the case
+// the multi reader alone tends to miss.
+func TestDecodeLoneCentredQR(t *testing.T) {
+	want := "W" + strings.Repeat("\x00\x01\x02\xff payload ", 30)
+	q, err := qrgen.New(want, qrgen.Low)
+	if err != nil {
+		t.Fatal(err)
+	}
+	code := q.Image(700)
+	canvas := image.NewRGBA(image.Rect(0, 0, 1920, 1200))
+	for i := range canvas.Pix {
+		canvas.Pix[i] = 0xff
+	}
+	b := code.Bounds()
+	ox, oy := (1920-b.Dx())/2, (1200-b.Dy())/2
+	for y := 0; y < b.Dy(); y++ {
+		for x := 0; x < b.Dx(); x++ {
+			canvas.Set(ox+x, oy+y, code.At(x, y))
+		}
+	}
+	got := DecodeAll(canvas, false)
+	if len(got) == 0 || got[0] != want {
+		t.Fatalf("lone centred QR not decoded: got %d results", len(got))
+	}
+}
+
 func TestRenderShape(t *testing.T) {
 	s, err := Render("hello world")
 	if err != nil {

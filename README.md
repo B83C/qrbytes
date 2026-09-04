@@ -73,13 +73,14 @@ data   : 'D' streamID seq totalChunks chunk[chunkSize]                   (fixed 
 - data QRs are fixed-length (last chunk zero-padded) so every code is the same
   size and the grid never "zooms".
 - The graphical window is a **managed fullscreen window**
-  (`_NET_WM_STATE_FULLSCREEN`) with a one-line status caption at the top. It
-  **scales the QR to fill the monitor** (the one under the mouse pointer on a
-  multi-head desktop), cycles the grid forever, and **re-shuffles the code
-  layout each frame** so a decoder that missed a few last grab groups them
-  differently next time. `-scale N` overrides the auto size. Close it with
-  `q` / `esc`, the window's close button, or `Ctrl-C` in the launching shell;
-  `-tui` forces the terminal half-block renderer instead.
+  (`_NET_WM_STATE_FULLSCREEN`) with a one-line status caption at the top. A
+  single whole-payload code is drawn ~⅔ of the screen (a screen-filling QR
+  with fat modules is *harder* for the screenshot decoder to lock onto); a
+  grid **scales to fill the monitor** (the one under the mouse pointer on a
+  multi-head desktop), cycles forever, and **re-shuffles the code layout each
+  frame** so a decoder that missed a few last grab groups them differently
+  next time. `-scale N` overrides the auto size. Close it with `q` / `esc`,
+  the close button, or `Ctrl-C`; `-tui` forces the terminal renderer.
 
 ### Progress
 
@@ -114,7 +115,7 @@ keypress. Off Linux there's no notification backend, so use a terminal / `-wrap`
 | Outcome  | Trigger                                              |
 |----------|-----------------------------------------------------|
 | **done** | header + every chunk received → clipboard / extract  |
-| no-qr    | `-noqr` (8s) elapsed with nothing decoded            |
+| no-qr    | `-noqr` (12s) elapsed with nothing decoded            |
 | timeout  | `-timeout` (240s) elapsed                            |
 | cycles   | sender's loop counter hit `-cycles` (8), still short |
 | give-up  | no new chunk for `-give-up` (25s, only after a full sender cycle)                    |
@@ -255,7 +256,7 @@ cmd/qr-send          grid TUI (bubbletea)
 cmd/qr-recv          per-monitor capture + decode loop
 internal/wire        frame format, chunking, stream id, loop counter
 internal/payload     zstd
-internal/qrterm      half-block render (skip2/go-qrcode) + decode (makiuchi-d/gozxing)
+internal/qrterm      render (skip2/go-qrcode) + decode via gozxing multi- AND single-QR readers
 internal/screencap   screenshot -> image.Image, per output  (grim / Win32, build-tagged)
 internal/collector   reassembly, missing/cycle tracking
 internal/input       resolve stdin / args / clipboard

@@ -39,7 +39,16 @@ func runGUI(m model) error {
 	if m.whole == "" {
 		scale = fitDense(&m, aw, ah, scale)
 	} else if scale <= 0 {
-		scale = fitScale(m.modules, aw, ah) // one QR — fill the screen
+		// One QR: big, but not edge-to-edge — an over-large code with fat
+		// modules is harder for the screenshot decoder to lock onto than a
+		// crisp ~2/3-screen one. Cap the on-screen size.
+		scale = fitScale(m.modules, aw*3/4, ah*3/4)
+		if px := m.modules * scale; px > 900 {
+			scale = 900 / m.modules
+		}
+		if scale < 3 {
+			scale = 3
+		}
 	}
 
 	layout := func() {

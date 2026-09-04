@@ -54,7 +54,7 @@ type opts struct {
 func main() {
 	var o opts
 	var outCSV string
-	flag.DurationVar(&o.noqr, "noqr", envDur("QR_NOQR", 8*time.Second), "give up this fast if no QR is on screen at all")
+	flag.DurationVar(&o.noqr, "noqr", envDur("QR_NOQR", 12*time.Second), "give up this fast if no QR is on screen at all")
 	flag.DurationVar(&o.timeout, "timeout", envDur("QR_TIMEOUT", 240*time.Second), "hard cap once a stream is being received")
 	flag.DurationVar(&o.interval, "interval", envDur("QR_INTERVAL", 150*time.Millisecond), "screen-grab period")
 	flag.DurationVar(&o.give, "give-up", envDur("QR_GIVEUP", 25*time.Second), "fail if no new chunk arrives for this long")

@@ -14,6 +14,7 @@ import (
 
 	"github.com/makiuchi-d/gozxing"
 	multiqr "github.com/makiuchi-d/gozxing/multi/qrcode"
+	qrdec "github.com/makiuchi-d/gozxing/qrcode"
 	qrgen "github.com/skip2/go-qrcode"
 )
 
@@ -225,7 +226,10 @@ func GridImage(texts []string, cols, scale int) (*image.RGBA, error) {
 	return img, nil
 }
 
-var multiReader = multiqr.NewQRCodeMultiReader()
+var (
+	multiReader  = multiqr.NewQRCodeMultiReader()
+	singleReader = qrdec.NewQRCodeReader()
+)
 
 // ISO-8859-1 so every QR byte comes back as one rune 0-255 (frames carry raw
 // binary, not text). TRY_HARDER added only on the slow pass.
@@ -241,18 +245,36 @@ func decodeHints(hard bool) map[gozxing.DecodeHintType]interface{} {
 
 // DecodeAll returns the raw text of every QR code found in img (each rune is
 // one source byte). hard adds the TRY_HARDER pass.
+//
+// It runs the multi-QR reader (for tiled grids) and the single-QR reader (much
+// better at one large, centred code — the whole-payload case) and merges the
+// results, so a lone clipboard QR that the multi reader misses still decodes.
 func DecodeAll(img image.Image, hard bool) []string {
 	bmp, err := gozxing.NewBinaryBitmapFromImage(img)
 	if err != nil {
 		return nil
 	}
-	results, err := multiReader.DecodeMultiple(bmp, decodeHints(hard))
-	if err != nil || len(results) == 0 {
-		return nil
+
+	seen := map[string]bool{}
+	var out []string
+	add := func(s string) {
+		r := latin1Raw(s)
+		if !seen[r] {
+			seen[r] = true
+			out = append(out, r)
+		}
 	}
-	out := make([]string, 0, len(results))
-	for _, r := range results {
-		out = append(out, latin1Raw(r.GetText()))
+
+	if results, err := multiReader.DecodeMultiple(bmp, decodeHints(hard)); err == nil {
+		for _, r := range results {
+			add(r.GetText())
+		}
+	}
+	// single reader: try the plain pass and, if nothing, the TRY_HARDER pass
+	if r, err := singleReader.Decode(bmp, decodeHints(false)); err == nil {
+		add(r.GetText())
+	} else if r, err := singleReader.Decode(bmp, decodeHints(true)); err == nil {
+		add(r.GetText())
 	}
 	return out
 }
