@@ -95,7 +95,8 @@ func runGUI(m model) error {
 
 	tick := time.NewTicker(m.delay)
 	defer tick.Stop()
-	// Xwayland may not send an Expose until the surface is on screen.
+	// Xwayland (and a slow `ssh -X` forward) may not send an Expose until the
+	// surface is on screen — re-flip the backing store a few times to be sure.
 	warm := time.NewTicker(250 * time.Millisecond)
 	warmEnd := time.Now().Add(3 * time.Second)
 	defer warm.Stop()
@@ -107,13 +108,15 @@ func runGUI(m model) error {
 			if time.Now().After(warmEnd) {
 				warm.Stop()
 			}
-			redraw()
+			win.Repaint()
 		case e := <-win.Events():
 			switch e.Kind {
 			case xwin.Close:
-				return nil
+				// nil = user quit; non-nil = the X connection died, so the
+				// caller drops to the terminal renderer.
+				return win.Err()
 			case xwin.Resize:
-				redraw()
+				win.Repaint()
 			case xwin.Key:
 				switch e.Rune {
 				case 'q', 'Q', 0x1b:
