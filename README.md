@@ -67,15 +67,17 @@ data   : 'D' streamID seq totalChunks chunk[chunkSize]                   (fixed 
   size and the grid never "zooms".
 - The graphical window is **full-screen and borderless** (bypasses the WM, so
   nothing tiles or clips it) with a one-line status caption at the top. It
-  auto-picks a module scale, cycles the grid forever, and **re-shuffles the
-  code layout each frame** so a decoder that missed a few last grab groups
-  them differently next time. `q`/`esc` closes it; `-tui` forces the terminal
-  half-block renderer instead.
+  **scales the QR to fill the monitor** (the one under the mouse pointer on a
+  multi-head desktop), cycles the grid forever, and **re-shuffles the code
+  layout each frame** so a decoder that missed a few last grab groups them
+  differently next time. `-scale N` overrides the auto size. `q`/`esc` closes
+  it; `-tui` forces the terminal half-block renderer instead.
 
 ### Status window & notification
 
 A desktop notification (`org.freedesktop.Notifications`) fires when the transfer
-finishes or fails. While running, if `qr-recv` has a terminal it draws a compact
+finishes or fails — and expires on its own (5s / 8s), no click needed. While
+running, if `qr-recv` has a terminal it draws a compact
 live view — a progress bar plus a **per-chunk minimap** (`█` have · `·` missing
 · `▒` partial):
 

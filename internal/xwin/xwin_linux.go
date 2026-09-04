@@ -67,16 +67,14 @@ func Open(title string) (*Window, error) {
 		return nil, fmt.Errorf("xwin: X connection not usable: %w", err)
 	}
 
-	// Cover the monitor the user is looking at. screen.WidthInPixels is the
-	// whole multi-head area (and under Xwayland's xrandr emulation it can even
-	// be a stale partial value), so a window that size lands half-off the
-	// desktop and centred content falls off-screen. RandR gives the geometry of
-	// one real output; fall back to the reported screen size (correct for a
-	// single-headed X server / `ssh -X`) when RandR is unavailable.
-	ox, oy, w, h := outputGeom(c, screen.Root)
+	// Cover one monitor — the one under the pointer. A window the size of the
+	// whole multi-head area gets managed/tiled by some compositors (niri via
+	// xwayland-satellite), which defeats the override-redirect. Fall back to
+	// the reported screen at 0,0 (correct for a single-headed X server).
+	ox, oy, w, h := pointerMonitor(c, screen.Root)
 	if w <= 0 || h <= 0 {
-		w, h = int(screen.WidthInPixels), int(screen.HeightInPixels)
 		ox, oy = 0, 0
+		w, h = int(screen.WidthInPixels), int(screen.HeightInPixels)
 	}
 	if w <= 0 || h <= 0 {
 		return nil, fmt.Errorf("xwin: X server reports a %dx%d screen", w, h)
@@ -95,7 +93,10 @@ func Open(title string) (*Window, error) {
 
 	xproto.ChangeProperty(c, xproto.PropModeReplace, wid, xproto.AtomWmName,
 		xproto.AtomString, 8, uint32(len(title)), []byte(title))
-	class := "qr-clip\x00qr-clip\x00"
+	// NOT "qr-clip": that app-id is the receiver's status window, and a niri
+	// window-rule matching it would pull this override-redirect window under
+	// management (tiled / resized / clipped), which is exactly what we avoid.
+	class := "qr-send\x00qr-send\x00"
 	xproto.ChangeProperty(c, xproto.PropModeReplace, wid, xproto.AtomWmClass,
 		xproto.AtomString, 8, uint32(len(class)), []byte(class))
 
@@ -281,13 +282,10 @@ func (w *Window) emit(e Event) {
 	}
 }
 
-// outputGeom returns the position and size of the single monitor the window
-// should cover: the one under the mouse pointer (where the user is working),
-// else the RandR primary, else the first enabled output. Returns zeros when
-// RandR is unavailable (old server, or an `ssh -X` forward without it) — the
-// caller then falls back to the whole screen at 0,0, which is right for a
-// single-headed X server.
-func outputGeom(c *xgb.Conn, root xproto.Window) (x, y, w, h int) {
+// pointerMonitor returns the position and size of the RandR output under the
+// mouse pointer. Zeros when RandR is unavailable or the pointer is outside
+// every reported output.
+func pointerMonitor(c *xgb.Conn, root xproto.Window) (x, y, w, h int) {
 	if err := randr.Init(c); err != nil {
 		return 0, 0, 0, 0
 	}
@@ -295,41 +293,23 @@ func outputGeom(c *xgb.Conn, root xproto.Window) (x, y, w, h int) {
 	if err != nil || res == nil {
 		return 0, 0, 0, 0
 	}
-	ts := res.ConfigTimestamp
-
-	type mon struct{ x, y, w, h int }
-	var mons []mon
+	p, err := xproto.QueryPointer(c, root).Reply()
+	if err != nil || p == nil {
+		return 0, 0, 0, 0
+	}
+	px, py := int(p.RootX), int(p.RootY)
 	for _, crtc := range res.Crtcs {
-		ci, err := randr.GetCrtcInfo(c, crtc, ts).Reply()
+		ci, err := randr.GetCrtcInfo(c, crtc, res.ConfigTimestamp).Reply()
 		if err != nil || ci == nil || ci.Width == 0 || ci.Height == 0 {
 			continue
 		}
-		mons = append(mons, mon{int(ci.X), int(ci.Y), int(ci.Width), int(ci.Height)})
-	}
-	if len(mons) == 0 {
-		return 0, 0, 0, 0
-	}
-
-	// monitor under the pointer
-	if p, err := xproto.QueryPointer(c, root).Reply(); err == nil && p != nil {
-		px, py := int(p.RootX), int(p.RootY)
-		for _, m := range mons {
-			if px >= m.x && px < m.x+m.w && py >= m.y && py < m.y+m.h {
-				return m.x, m.y, m.w, m.h
-			}
+		cx, cy := int(ci.X), int(ci.Y)
+		cw, ch := int(ci.Width), int(ci.Height)
+		if px >= cx && px < cx+cw && py >= cy && py < cy+ch {
+			return cx, cy, cw, ch
 		}
 	}
-
-	// RandR primary
-	if pr, err := randr.GetOutputPrimary(c, root).Reply(); err == nil && pr != nil && pr.Output != 0 {
-		if oi, err := randr.GetOutputInfo(c, pr.Output, ts).Reply(); err == nil && oi != nil && oi.Crtc != 0 {
-			if ci, err := randr.GetCrtcInfo(c, oi.Crtc, ts).Reply(); err == nil && ci != nil && ci.Width > 0 {
-				return int(ci.X), int(ci.Y), int(ci.Width), int(ci.Height)
-			}
-		}
-	}
-
-	return mons[0].x, mons[0].y, mons[0].w, mons[0].h
+	return 0, 0, 0, 0
 }
 
 // keysym maps a keycode+state to a rune we care about.

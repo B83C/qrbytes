@@ -26,8 +26,9 @@ func runGUI(m model) error {
 	defer win.Close()
 
 	W, H := win.Size()
-	// reserve room for the caption strip (18), jitter margin (10) and slack
-	aw, ah := W-24, H-44
+	// usable area: leave a margin so the QR isn't jammed against the screen
+	// edge (and room for the caption strip + position jitter).
+	aw, ah := W*93/100, H*90/100
 
 	// Rechunk so the whole payload fits one screen with big, area-efficient
 	// codes: aim for a modest cell count, then let a decent scale fit them.
@@ -35,13 +36,7 @@ func runGUI(m model) error {
 	if m.whole == "" {
 		scale = fitDense(&m, aw, ah, scale)
 	} else if scale <= 0 {
-		scale = 4
-		for s := 14; s >= 3; s-- {
-			if m.modules*s <= aw && m.modules*s <= ah {
-				scale = s
-				break
-			}
-		}
+		scale = fitScale(m.modules, aw, ah) // one QR — fill the screen
 	}
 
 	layout := func() {
@@ -150,6 +145,21 @@ func runGUI(m model) error {
 	}
 }
 
+// fitScale is the largest px-per-module at which a modules-wide QR fits aw×ah.
+func fitScale(modules, aw, ah int) int {
+	if modules < 1 {
+		modules = 1
+	}
+	s := aw / modules
+	if t := ah / modules; t < s {
+		s = t
+	}
+	if s < 1 {
+		s = 1
+	}
+	return s
+}
+
 // fitDense rechunks m so the whole payload (header + all data) sits on one
 // screen using as few, and as large, QR codes as fit. Returns the module scale.
 func fitDense(m *model, aw, ah, forceScale int) int {
@@ -161,7 +171,14 @@ func fitDense(m *model, aw, ah, forceScale int) int {
 	if forceScale > 0 {
 		scales = []int{forceScale}
 	} else {
-		for s := 12; s >= 3; s-- {
+		// 21 modules is the smallest possible QR, so fitScale(21,…) is the
+		// absolute ceiling on px/module — start there so a small payload gets a
+		// screen-filling code, not a postage stamp.
+		top := fitScale(21, aw, ah)
+		if top > 64 {
+			top = 64
+		}
+		for s := top; s >= 3; s-- {
 			scales = append(scales, s)
 		}
 	}

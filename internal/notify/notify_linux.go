@@ -9,14 +9,13 @@ func send(summary, body string, urgent bool) {
 	if err != nil {
 		return
 	}
-	urgency := byte(1) // normal
-	if urgent {
-		urgency = 2 // critical
-	}
-	hints := map[string]dbus.Variant{"urgency": dbus.MakeVariant(urgency)}
+	// normal urgency even for failures: a "critical" toast is configured to
+	// stay until dismissed on many servers (mako/dunst), and we want it to
+	// disappear on its own.
+	hints := map[string]dbus.Variant{"urgency": dbus.MakeVariant(byte(1))}
 	timeout := int32(5000)
 	if urgent {
-		timeout = 0 // until dismissed
+		timeout = 8000
 	}
 	obj := conn.Object("org.freedesktop.Notifications", "/org/freedesktop/Notifications")
 	obj.Call("org.freedesktop.Notifications.Notify", 0,
