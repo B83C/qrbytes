@@ -2,14 +2,32 @@
 
 package notify
 
-import "github.com/godbus/dbus/v5"
+import (
+	"sync"
+
+	"github.com/godbus/dbus/v5"
+)
+
+var (
+	busOnce sync.Once
+	busConn *dbus.Conn
+)
+
+func bus() *dbus.Conn {
+	busOnce.Do(func() {
+		if c, err := dbus.SessionBus(); err == nil {
+			busConn = c
+		}
+	})
+	return busConn
+}
 
 func obj() (dbus.BusObject, bool) {
-	conn, err := dbus.SessionBus()
-	if err != nil {
+	c := bus()
+	if c == nil {
 		return nil, false
 	}
-	return conn.Object("org.freedesktop.Notifications", "/org/freedesktop/Notifications"), true
+	return c.Object("org.freedesktop.Notifications", "/org/freedesktop/Notifications"), true
 }
 
 // show posts (replaces_id=id) or updates a notification and returns its id.
@@ -45,4 +63,38 @@ func closeID(id uint32) {
 	if o, ok := obj(); ok {
 		o.Call("org.freedesktop.Notifications.CloseNotification", 0, id)
 	}
+}
+
+// watchClosed subscribes once to the NotificationClosed signal and fires
+// p.markClosed() when the daemon reports p's *current* id was dismissed by the
+// user (reason 2). Best effort — silent if it can't subscribe.
+func watchClosed(p *Progress) {
+	c := bus()
+	if c == nil {
+		return
+	}
+	if err := c.AddMatchSignal(
+		dbus.WithMatchObjectPath("/org/freedesktop/Notifications"),
+		dbus.WithMatchInterface("org.freedesktop.Notifications"),
+		dbus.WithMatchMember("NotificationClosed"),
+	); err != nil {
+		return
+	}
+	ch := make(chan *dbus.Signal, 8)
+	c.Signal(ch)
+	go func() {
+		for sig := range ch {
+			if sig.Name != "org.freedesktop.Notifications.NotificationClosed" || len(sig.Body) < 2 {
+				continue
+			}
+			nid, _ := sig.Body[0].(uint32)
+			reason, _ := sig.Body[1].(uint32)
+			// 1 = expired, 2 = dismissed by user, 3 = CloseNotification (us).
+			// Only a user dismissal of the live toast means "stop".
+			if reason == 2 && nid != 0 && nid == p.currentID() {
+				p.markClosed()
+				return
+			}
+		}
+	}()
 }

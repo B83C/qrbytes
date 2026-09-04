@@ -86,9 +86,13 @@ data   : 'D' streamID seq totalChunks chunk[chunkSize]                   (fixed 
 
 Run without a terminal, `qr-recv` reports through **one transient desktop
 notification** (`org.freedesktop.Notifications`), updated in place —
-`3 / 8 chunks (37%) · pass 2` → `✓ received — 8 files → …` — expiring on its
-own (a few seconds), no click, no pile-up. A run that never sees a QR closes
-the toast silently.
+`3 / 8 chunks (37%) · pass 2` → `✓ received — 8 files → …` — then cleared a few
+seconds after finishing. It's always the same toast (replaced, never stacked).
+**Dismissing it (swipe / ×) cancels the transfer.** A run that never sees a QR
+closes the toast silently.
+
+Only one `qr-recv` runs at a time: pressing the keybind again **ends the
+previous run** (and its toast / screen line) before starting.
 
 `-bar` adds a **thin line across the top of the monitor** (X/Xwayland) — full
 width is the whole transfer, received chunks turn **green**, missing stays
@@ -262,7 +266,8 @@ internal/collector   reassembly, missing/cycle tracking
 internal/input       resolve stdin / args / clipboard
 internal/archive     tar pack/unpack for files + dirs (path-traversal guarded)
 internal/sys         clipboard write, per OS
-internal/notify      transient progress notification (D-Bus, Linux)
+internal/notify      transient progress notification + dismiss-to-cancel (D-Bus, Linux)
+internal/singleton   one-qr-recv-at-a-time pidfile lock (Linux)
 internal/xwin        X11 fullscreen QR window + thin progress bar (Linux)
 scripts/selftest.sh  live end-to-end test (Linux)
 dist/*               committed prebuilt binaries (rebuild: make dist)

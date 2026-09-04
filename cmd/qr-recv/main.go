@@ -35,6 +35,7 @@ import (
 	"qr-clip/internal/notify"
 	"qr-clip/internal/qrterm"
 	"qr-clip/internal/screencap"
+	"qr-clip/internal/singleton"
 	"qr-clip/internal/sys"
 	"qr-clip/internal/wire"
 	"qr-clip/internal/xwin"
@@ -73,6 +74,11 @@ func main() {
 	if err := screencap.Available(); err != nil {
 		fail(err.Error())
 	}
+
+	// Only one qr-recv at a time: a fresh press of the keybind ends the stale
+	// run (and clears its notification / screen line) before starting.
+	release := singleton.TakeOver("qr-recv")
+	defer release()
 
 	// Started without a terminal (niri keybind): progress goes to a transient
 	// desktop notification, updated in place — no window, no terminal re-exec.
@@ -162,8 +168,15 @@ func run(ctx context.Context, o opts) error {
 				defer bar.Close()
 			}
 		}
-		prog = &notify.Progress{}
-		prog.Show("qr-clip", "scanning for a QR code…")
+		prog = notify.New()
+		// dismissing the toast (swipe / click ×) cancels the run
+		go func() {
+			select {
+			case <-prog.Closed():
+				cancel()
+			case <-ctx.Done():
+			}
+		}()
 	}
 	note := func(force bool) {
 		if bar != nil {
@@ -205,6 +218,9 @@ func run(ctx context.Context, o opts) error {
 		var img image.Image
 		select {
 		case <-ctx.Done():
+			if prog != nil {
+				prog.Close() // dismissed / Ctrl-C — leave no toast
+			}
 			return fmt.Errorf("interrupted")
 		case img = <-frames:
 			if img == nil {
@@ -306,12 +322,14 @@ func done(ctx context.Context, ui bool, bar *xwin.Bar, prog *notify.Progress, ho
 			case <-time.After(hold):
 			}
 		}
-	} else if bar != nil && c.Locked() {
-		// leave the (green / part-red) line up for a beat before it's removed
+	} else if prog != nil && c.Locked() {
+		// leave the final toast / green line up for a few seconds, then clear
+		// it so nothing lingers.
 		select {
 		case <-ctx.Done():
-		case <-time.After(1200 * time.Millisecond):
+		case <-time.After(4 * time.Second):
 		}
+		prog.Close()
 	}
 	return err
 }

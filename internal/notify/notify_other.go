@@ -6,3 +6,4 @@ package notify
 // terminal status view there.
 func show(id uint32, summary, body string, urgent bool, timeoutMS int32) uint32 { return id }
 func closeID(id uint32)                                                         {}
+func watchClosed(p *Progress)                                                   {}
