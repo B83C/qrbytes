@@ -13,67 +13,96 @@ import (
 	"strings"
 )
 
-// Pack tars dir. Entry names are prefixed with dir's base name, so unpacking
-// into a target directory recreates the folder there.
-func Pack(dir string) ([]byte, error) {
-	dir = filepath.Clean(dir)
-	info, err := os.Stat(dir)
-	if err != nil {
-		return nil, err
-	}
-	if !info.IsDir() {
-		return nil, fmt.Errorf("%s is not a directory", dir)
-	}
-	base := filepath.Base(dir)
+// Pack tars one directory (kept for callers that want just that).
+func Pack(dir string) ([]byte, error) { return PackPaths([]string{dir}) }
 
+// PackPaths tars each path — a file or a directory — into one stream. Every
+// entry name is prefixed with the path's base name, so a file "docs/a.txt" is
+// stored as "a.txt" and a dir "./proj" as "proj/…"; unpacking into a target
+// directory drops them all there. Duplicate base names are disambiguated with a
+// "-2", "-3" … suffix.
+func PackPaths(paths []string) ([]byte, error) {
+	if len(paths) == 0 {
+		return nil, fmt.Errorf("no paths to pack")
+	}
 	var buf bytes.Buffer
 	tw := tar.NewWriter(&buf)
-	err = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		rel, err := filepath.Rel(dir, path)
-		if err != nil {
-			return err
-		}
-		name := filepath.ToSlash(filepath.Join(base, rel))
+	seen := map[string]int{}
 
-		fi, err := d.Info()
+	for _, p := range paths {
+		p = filepath.Clean(p)
+		info, err := os.Stat(p)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		if fi.Mode()&fs.ModeSymlink != 0 {
-			return nil // skip symlinks
+
+		base := filepath.Base(p)
+		if base == "." || base == string(os.PathSeparator) {
+			return nil, fmt.Errorf("cannot pack %q", p)
 		}
-		hdr, err := tar.FileInfoHeader(fi, "")
+		if n := seen[base]; n > 0 {
+			ext := filepath.Ext(base)
+			base = strings.TrimSuffix(base, ext) + fmt.Sprintf("-%d", n+1) + ext
+		}
+		seen[filepath.Base(p)]++
+
+		if !info.IsDir() {
+			if err := writeEntry(tw, p, base, info); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		err = filepath.WalkDir(p, func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			rel, err := filepath.Rel(p, path)
+			if err != nil {
+				return err
+			}
+			name := filepath.ToSlash(filepath.Join(base, rel))
+			fi, err := d.Info()
+			if err != nil {
+				return err
+			}
+			return writeEntry(tw, path, name, fi)
+		})
 		if err != nil {
-			return err
+			return nil, err
 		}
-		hdr.Name = name
-		if d.IsDir() {
-			hdr.Name += "/"
-		}
-		if err := tw.WriteHeader(hdr); err != nil {
-			return err
-		}
-		if d.IsDir() {
-			return nil
-		}
-		f, err := os.Open(path)
-		if err != nil {
-			return err
-		}
-		defer f.Close()
-		_, err = io.Copy(tw, f)
-		return err
-	})
-	if err != nil {
-		return nil, err
 	}
 	if err := tw.Close(); err != nil {
 		return nil, err
 	}
 	return buf.Bytes(), nil
+}
+
+// writeEntry writes one file or directory into tw under name.
+func writeEntry(tw *tar.Writer, path, name string, fi fs.FileInfo) error {
+	if fi.Mode()&fs.ModeSymlink != 0 {
+		return nil // skip symlinks
+	}
+	hdr, err := tar.FileInfoHeader(fi, "")
+	if err != nil {
+		return err
+	}
+	hdr.Name = filepath.ToSlash(name)
+	if fi.IsDir() {
+		hdr.Name += "/"
+	}
+	if err := tw.WriteHeader(hdr); err != nil {
+		return err
+	}
+	if fi.IsDir() {
+		return nil
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	_, err = io.Copy(tw, f)
+	return err
 }
 
 // Unpack writes the tar stream under outDir. It rejects entries that would

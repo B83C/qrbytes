@@ -37,6 +37,7 @@ import (
 	"qr-clip/internal/screencap"
 	"qr-clip/internal/sys"
 	"qr-clip/internal/wire"
+	"qr-clip/internal/xwin"
 )
 
 type opts struct {
@@ -146,15 +147,27 @@ func run(ctx context.Context, o opts) error {
 		defer fmt.Print(uiExit)
 	}
 
-	// No terminal → a transient desktop notification, refreshed as chunks land.
+	// No terminal → a thin on-screen progress line (green = received, red =
+	// missing) plus a compact transient notification. The line needs X/Xwayland;
+	// without it the notification carries the progress text too.
+	var bar *xwin.Bar
 	var prog *notify.Progress
 	var lastNote time.Time
 	if !ui {
+		if b, err := xwin.OpenBar(4); err == nil {
+			bar = b
+			defer bar.Close()
+		}
 		prog = &notify.Progress{}
 		prog.Show("qr-clip", "scanning for a QR code…")
 	}
 	note := func(force bool) {
-		if prog == nil || (!force && time.Since(lastNote) < 700*time.Millisecond) {
+		if bar != nil {
+			bar.Set(c.Count(), c.Total)
+		}
+		// The notification is the reliable channel — keep it current even when
+		// the on-screen line is up (some compositors don't composite the line).
+		if prog == nil || (!force && time.Since(lastNote) < 900*time.Millisecond) {
 			return
 		}
 		lastNote = time.Now()
@@ -167,14 +180,14 @@ func run(ctx context.Context, o opts) error {
 	for {
 		elapsed := time.Since(start)
 		if !c.Locked() && elapsed >= o.noqr {
-			return done(ctx, ui, prog, o.hold, c, start, extractTo,
+			return done(ctx, ui, bar, prog, o.hold, c, start, extractTo,
 				fmt.Errorf("no QR code detected on screen (%s)", o.noqr))
 		}
 		if elapsed >= o.timeout {
 			if c.Locked() {
-				return done(ctx, ui, prog, o.hold, c, start, extractTo, incompleteErr("timeout after "+o.timeout.String(), c))
+				return done(ctx, ui, bar, prog, o.hold, c, start, extractTo, incompleteErr("timeout after "+o.timeout.String(), c))
 			}
-			return done(ctx, ui, prog, o.hold, c, start, extractTo,
+			return done(ctx, ui, bar, prog, o.hold, c, start, extractTo,
 				fmt.Errorf("no QR code detected on screen (%s)", o.timeout))
 		}
 
@@ -216,7 +229,7 @@ func run(ctx context.Context, o opts) error {
 		note(got > 0)
 
 		if c.Complete() {
-			return done(ctx, ui, prog, o.hold, c, start, extractTo, extract(c, o.outDir))
+			return done(ctx, ui, bar, prog, o.hold, c, start, extractTo, extract(c, o.outDir))
 		}
 
 		if got > 0 {
@@ -230,24 +243,32 @@ func run(ctx context.Context, o opts) error {
 			// then stalled — the grid decoder misses a few codes per grab, so
 			// give the cycle a chance to bring the stragglers around.
 			if c.HaveHeader() && c.CyclesSeen >= o.cycles {
-				return done(ctx, ui, prog, o.hold, c, start, extractTo, incompleteErr(fmt.Sprintf(
+				return done(ctx, ui, bar, prog, o.hold, c, start, extractTo, incompleteErr(fmt.Sprintf(
 					"sender looped %d× and %d/%d chunks still missing", c.CyclesSeen, c.Total-c.Count(), c.Total), c))
 			}
 			if c.CyclesSeen >= 1 && time.Since(lastProgress) >= o.give {
-				return done(ctx, ui, prog, o.hold, c, start, extractTo,
+				return done(ctx, ui, bar, prog, o.hold, c, start, extractTo,
 					incompleteErr(fmt.Sprintf("stalled — no new chunk for %s after a full cycle", o.give), c))
 			}
 		}
 	}
 }
 
-// done posts the final status (terminal line and/or notification) and returns
-// err (nil = success). The notification is transient — it expires on its own.
-func done(ctx context.Context, ui bool, prog *notify.Progress, hold time.Duration, c *collector.Collector, start time.Time, extractTo string, err error) error {
+// done posts the final status (terminal line, progress line, notification) and
+// returns err (nil = success). The notification is transient — it expires on
+// its own; the caller closes the progress line via its deferred Close.
+func done(ctx context.Context, ui bool, bar *xwin.Bar, prog *notify.Progress, hold time.Duration, c *collector.Collector, start time.Time, extractTo string, err error) error {
+	if bar != nil {
+		if err == nil {
+			bar.Set(1, 0) // all green
+		} else {
+			bar.Set(c.Count(), c.Total)
+		}
+	}
 	if prog != nil {
 		switch {
 		case err == nil && c.Mode == wire.ModeArchive:
-			prog.Done("qr-clip ✓ received", "extracted to "+extractTo, true)
+			prog.Done("qr-clip ✓ received", extractSummary(c, extractTo), true)
 		case err == nil:
 			prog.Done("qr-clip ✓ received", fmt.Sprintf("%d bytes on the clipboard", c.OrigLen), true)
 		case !c.Locked():
@@ -274,8 +295,24 @@ func done(ctx context.Context, ui bool, prog *notify.Progress, hold time.Duratio
 			case <-time.After(hold):
 			}
 		}
+	} else if bar != nil && c.Locked() {
+		// leave the (green / part-red) line up for a beat before it's removed
+		select {
+		case <-ctx.Done():
+		case <-time.After(1200 * time.Millisecond):
+		}
 	}
 	return err
+}
+
+var extractedN int // files written by the last extract()
+
+// extractSummary describes a finished archive extraction for the toast.
+func extractSummary(c *collector.Collector, extractTo string) string {
+	if extractedN == 1 {
+		return "1 file → " + extractTo
+	}
+	return fmt.Sprintf("%d files → %s", extractedN, extractTo)
 }
 
 // noteBody is the one-line progress string shown in the notification.
@@ -311,6 +348,7 @@ func extract(c *collector.Collector, outDir string) error {
 		if err != nil {
 			return fmt.Errorf("extract failed: %w", err)
 		}
+		extractedN = n
 		abs, _ := filepath.Abs(outDir)
 		logf("done — extracted %d files to %s", n, abs)
 		return nil

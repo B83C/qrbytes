@@ -3,3 +3,5 @@
 /dist/qr-recv
 /build/
 /qr-clip.tar.gz
+/qr-send
+/qr-recv

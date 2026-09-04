@@ -1,13 +1,18 @@
-// Command qr-send shows text as an infinitely cycling grid of QR codes, sized
-// to fill the terminal. qr-recv on another machine screenshots and reassembles.
+// Command qr-send shows a payload as an infinitely cycling grid of QR codes.
+// qr-recv on another machine screenshots and reassembles it.
 //
-//	qr-send -file PATH       read PATH
-//	qr-send -                read stdin
-//	qr-send "some text"      use the args
-//	echo hi | qr-send        read stdin
-//	qr-send                  read the wl-paste clipboard
-//	qr-send -float           (inside zellij) read input, relaunch in a floating
-//	                         pane — for helix `:pipe-to qr-send -float`
+//	qr-send a.txt b.png ./dir   send those files/dirs — receiver writes them out
+//	qr-send -file PATH           send one file
+//	qr-send -dir PATH            send one directory
+//	qr-send -                    read stdin -> clipboard text
+//	qr-send "some text"          use the args -> clipboard text
+//	echo hi | qr-send            read stdin -> clipboard text
+//	qr-send                      read the wl-paste clipboard
+//	qr-send -float               (inside zellij) read input, relaunch floating
+//	                             — for helix `:pipe-to qr-send -float`
+//
+// A positional arg is treated as a path only if it exists on disk; otherwise
+// every arg is joined as literal text.
 //
 // Keys: q/esc quit · space pause · +/- speed · r restart cycle
 package main
@@ -17,6 +22,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -35,7 +41,7 @@ func main() {
 	float := flag.Bool("float", false, "relaunch in a zellij floating pane (reads input first)")
 	maxPer := flag.Int("per", 0, "cap QR codes per screen (0 = as many as the terminal fits)")
 	fixedCols := flag.Int("cols", 0, "force QR codes per row (0 = auto)")
-	file := flag.String("file", "", "read the payload from this file")
+	file := flag.String("file", "", "send this one file (receiver writes it to disk)")
 	dir := flag.String("dir", "", "send this directory (tarred; receiver extracts it)")
 	delay := flag.Duration("delay", 1200*time.Millisecond, "time each screen of QR codes is shown")
 	minDelay := flag.Duration("min-delay", 150*time.Millisecond, "floor for the +/- speed keys")
@@ -43,25 +49,45 @@ func main() {
 	chunk := flag.Int("chunk", wire.DefaultChunkSize, "compressed bytes per QR when the payload needs splitting")
 	tui := flag.Bool("tui", false, "force the terminal view instead of a graphical window")
 	scale := flag.Int("scale", 0, "gui: pixels per QR module (0 = auto, pick the largest that fits the whole payload)")
-	relaunchMode := flag.Int("_mode", 0, "") // internal: payload mode for -float relaunch
+	relaunchMode := flag.Int("_mode", 0, "")   // internal: payload mode for -float relaunch
+	relaunchRaw := flag.String("_raw", "", "") // internal: verbatim payload file for -float relaunch
 	flag.Parse()
 
 	var raw []byte
 	var src string
 	mode := *relaunchMode
+
+	// Collect paths to send as files: -dir, -file, and any positional args that
+	// exist on disk. If none, fall through to text (stdin / args / clipboard).
+	var paths []string
 	if *dir != "" {
-		tarball, err := archive.Pack(*dir)
+		paths = append(paths, *dir)
+	}
+	if *file != "" {
+		paths = append(paths, *file)
+	}
+	textArgs := flag.Args()
+	if *file == "" && *dir == "" && len(textArgs) > 0 && allExist(textArgs) {
+		paths, textArgs = textArgs, nil
+	}
+
+	switch {
+	case *relaunchRaw != "":
+		b, err := os.ReadFile(*relaunchRaw)
 		if err != nil {
 			die(err)
 		}
-		raw, src, mode = tarball, "dir "+*dir, wire.ModeArchive
-	} else {
-		args := flag.Args()
-		if *file != "" {
-			args = []string{"--file", *file}
+		raw, src = b, "payload"
+	case len(paths) > 0:
+		tarball, err := archive.PackPaths(paths)
+		if err != nil {
+			die(err)
 		}
+		raw, mode = tarball, wire.ModeArchive
+		src = pathsLabel(paths)
+	default:
 		var err error
-		raw, src, err = input.Resolve(args)
+		raw, src, err = input.Resolve(textArgs)
 		if err != nil {
 			die(err)
 		}
@@ -117,6 +143,29 @@ func die(err error) {
 	os.Exit(1)
 }
 
+// allExist reports whether every arg names something on disk (so the args are
+// paths to send, not literal text).
+func allExist(args []string) bool {
+	for _, a := range args {
+		if _, err := os.Stat(a); err != nil {
+			return false
+		}
+	}
+	return true
+}
+
+// pathsLabel is a short "src" description for a set of packed paths.
+func pathsLabel(paths []string) string {
+	bases := make([]string, len(paths))
+	for i, p := range paths {
+		bases[i] = filepath.Base(p)
+	}
+	if len(bases) == 1 {
+		return bases[0]
+	}
+	return fmt.Sprintf("%d items (%s)", len(bases), strings.Join(bases, ", "))
+}
+
 // relaunchFloating writes raw to a temp file and runs `qr-send -file` in a
 // zellij floating pane, so helix can fire-and-forget via `:pipe-to`.
 func relaunchFloating(raw []byte, mode int, fwd []string) error {
@@ -144,7 +193,7 @@ func relaunchFloating(raw []byte, mode int, fwd []string) error {
 	for i, a := range fwd {
 		quoted[i] = fmt.Sprintf("%q", a)
 	}
-	sh := fmt.Sprintf(`%q -file %q -_mode %d %s; rc=$?; rm -f %q; [ $rc -eq 0 ] || { echo; echo "qr-send exited $rc"; read -r _; }`,
+	sh := fmt.Sprintf(`%q -_raw %q -_mode %d %s; rc=$?; rm -f %q; [ $rc -eq 0 ] || { echo; echo "qr-send exited $rc"; read -r _; }`,
 		self, f.Name(), mode, strings.Join(quoted, " "), f.Name())
 	cmd := exec.Command(zj, "run", "--floating",
 		"--width", "70%", "--height", "90%", "--x", "15%", "--y", "5%",

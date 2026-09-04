@@ -16,3 +16,9 @@ func (w *Window) Repaint()               {}
 func (w *Window) Events() <-chan Event   { return nil }
 func (w *Window) Err() error             { return nil }
 func (w *Window) Close()                 {}
+
+type Bar struct{}
+
+func OpenBar(height int) (*Bar, error) { return nil, errors.New("xwin: Linux/X11 only") }
+func (b *Bar) Set(have, total int)     {}
+func (b *Bar) Close()                  {}

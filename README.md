@@ -1,11 +1,18 @@
 # qr-clip
 
-Move text between machines with QR codes on screen — no network, just line of
-sight. `qr-send` shows zstd-compressed text as QR codes in a graphical window;
-`qr-recv` screenshots the display, decodes, and copies the result to the
-clipboard. Small payloads (most snippets, URLs, keys) fit **one QR** — one
-screenshot and you're done. Larger ones tile a grid, cycling only what doesn't
-fit at once.
+Move text **and files** between machines with QR codes on screen — no network,
+just line of sight. `qr-send` shows a zstd-compressed payload as QR codes in a
+graphical window; `qr-recv` screenshots the display, decodes, and either copies
+text to the clipboard or writes the files out. Small payloads (most snippets,
+URLs, keys) fit **one QR** — one screenshot and you're done. Larger ones tile a
+grid, cycling only what doesn't fit at once.
+
+```
+qr-send "some text"          # -> receiver's clipboard
+qr-send a.txt b.png ./dir    # -> receiver writes them under -out
+qr-send -file key.pem        # one file
+qr-send -dir ./project       # one directory
+```
 
 Two static Go binaries, **Linux and Windows** (amd64 + arm64). On Linux the
 receiver needs `grim` + `wl-clipboard`;
@@ -76,11 +83,18 @@ data   : 'D' streamID seq totalChunks chunk[chunkSize]                   (fixed 
 
 ### Progress
 
-By default `qr-recv` reports through **one transient desktop notification**
-(`org.freedesktop.Notifications`) in a screen corner, updated in place —
-`3 / 8 chunks (37%) · pass 2` → `✓ received — N bytes on the clipboard` — and
-it expires on its own (a few seconds), no click, no pile-up. A run that never
-sees a QR closes the toast silently.
+Run without a terminal, `qr-recv` shows:
+
+- **a thin line across the top of the monitor** (X/Xwayland) — full width is
+  the whole transfer, received chunks turn **green**, missing stays **red**;
+  it goes all-green for a beat on success, then vanishes.
+- **one transient desktop notification** (`org.freedesktop.Notifications`),
+  updated in place — `3 / 8 chunks (37%) · pass 2` → `✓ received — 8 files → …`
+  — expiring on its own (a few seconds), no click, no pile-up.
+
+A run that never sees a QR closes the toast silently. The line needs an X
+connection; without one (or when a compositor won't composite an unmanaged
+strip) the notification alone carries the progress.
 
 Run `qr-recv` **in a terminal**, or pass **`-wrap`** (re-execs in a small
 `foot`/`kitty`/… window), for the full view — a progress bar plus a **per-chunk
@@ -166,11 +180,21 @@ bind "Ctrl q" { Run "qr-send" { floating true; x "15%"; y "5%"; width "70%"; hei
 
 ## Sender
 
+Positional args that **exist on disk** (files and/or directories) are packed
+and sent as an archive the receiver writes out; otherwise the args are literal
+text for the clipboard. `-file` / `-dir` are shortcuts for a single item.
+
+```bash
+qr-send report.pdf notes.md ./assets     # 3 items -> one archive
+qr-send "$(cat secret)"                   # literal text -> clipboard
+```
+
 Keys: `q`/`esc` quit · `space` pause · `+`/`-` speed · `r` restart cycle
 
 | flag | default | |
 |------|---------|--|
-| `-file PATH` | | read the payload from a file |
+| `PATH...` | | files/dirs to send (must exist; else treated as text) |
+| `-file PATH` | | send one file |
 | `-dir PATH` | | send a whole directory (tar; the receiver extracts it) |
 | `-tui` | | force the terminal half-block view (default is a graphical window) |
 | `-scale N` | auto | window px per QR module — auto picks the largest at which the whole grid fits |
@@ -187,15 +211,18 @@ renderer, which works over a bare SSH session with no `-X`. `-tui` (and the
 `-float` path) force the terminal. On a multi-monitor desktop the window
 covers whichever output holds the mouse pointer (via RandR).
 
-### Sending a folder
+### Sending files and folders
 
 ```bash
-qr-send -dir ./myproject           # tars + zstd-compresses, streams as QR
+qr-send a.txt b.png ./myproject    # any mix — one tar + zstd stream
+qr-send -dir ./myproject           # single-dir shortcut
 ```
 
-The receiver detects it and extracts under `-out` (default the current dir), so
-`./myproject/` reappears there. A folder is a lot of frames — expect minutes
-per MB. `zstd` handles source trees well; skip `node_modules`/`.git` yourself.
+Every item is stored under its base name, so on the receiver they land
+directly in `-out` (default the current dir) — files as files, `./myproject/`
+as a folder. Duplicate base names get a `-2`, `-3` … suffix. Symlinks are
+skipped. A lot of data is a lot of frames — expect minutes per MB; skip
+`node_modules`/`.git` yourself.
 
 ## Receiver
 
@@ -226,10 +253,11 @@ internal/payload     zstd
 internal/qrterm      half-block render (skip2/go-qrcode) + decode (makiuchi-d/gozxing)
 internal/screencap   screenshot -> image.Image, per output  (grim / Win32, build-tagged)
 internal/collector   reassembly, missing/cycle tracking
-internal/input       resolve stdin / file / args / clipboard
+internal/input       resolve stdin / args / clipboard
+internal/archive     tar pack/unpack for files + dirs (path-traversal guarded)
 internal/sys         clipboard write, per OS
 internal/notify      transient progress notification (D-Bus, Linux)
-internal/xwin        minimal X11 window for qr-send -gui (Linux)
+internal/xwin        X11 fullscreen QR window + thin progress bar (Linux)
 scripts/selftest.sh  live end-to-end test (Linux)
 dist/*               committed prebuilt binaries (rebuild: make dist)
 ```
