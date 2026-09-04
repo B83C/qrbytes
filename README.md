@@ -174,11 +174,11 @@ Keys: `q`/`esc` quit · `space` pause · `+`/`-` speed · `r` restart cycle
 | `-float` | | relaunch in a zellij floating pane, terminal view (helix uses this) |
 
 The graphical window is the default; it needs X or Xwayland — including a
-plain `ssh -X` / X11-forwarded `$DISPLAY` (frames go through an off-screen
-pixmap, so a slow forward only pays a server-side blit per repaint, not a
-re-upload). If the X connection can't be opened or drops, `qr-send` prints
-why and falls back to the terminal renderer, which works over a bare SSH
-session with no `-X`. `-tui` (and the `-float` path) force the terminal.
+plain `ssh -X` / X11-forwarded `$DISPLAY`. If the X connection can't be
+opened or drops mid-run, `qr-send` prints why and falls back to the terminal
+renderer, which works over a bare SSH session with no `-X`. `-tui` (and the
+`-float` path) force the terminal. On a multi-monitor desktop the window
+covers whichever output holds the mouse pointer (via RandR).
 
 ### Sending a folder
 
