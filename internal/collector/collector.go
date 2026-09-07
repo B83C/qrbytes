@@ -30,7 +30,14 @@ type Collector struct {
 	chunkSize  int // bytes per data frame, learned from the first data frame
 	chunks     map[int][]byte
 	whole      []byte // set when a single-frame 'W' payload arrives
+
+	onLock func(streamID uint32) // called once, when a stream is first latched
 }
+
+// OnLock registers a callback fired the first time a stream is latched (from a
+// header or data frame) — the point at which the streamID is known and saved
+// state for it can be merged in.
+func (c *Collector) OnLock(fn func(streamID uint32)) { c.onLock = fn }
 
 // New returns an empty Collector.
 func New() *Collector {
@@ -115,6 +122,11 @@ func (c *Collector) lock(id uint32, total int) {
 	c.locked = true
 	c.StreamID = id
 	c.Total = total
+	if c.onLock != nil {
+		fn := c.onLock
+		c.onLock = nil
+		fn(id)
+	}
 }
 
 // HaveHeader reports whether the stream header has been decoded.

@@ -206,16 +206,16 @@ qr-send "$(cat secret)"                   # literal text -> clipboard
 ```
 
 Keys (GUI + TUI): **`Q`** or `esc` quit · `space` pause · `+`/`-` speed ·
-`[`/`]` chunk size · `<`/`>` QR scale · **`o`** edit the resend list ·
-`r` restart cycle. Lowercase `q` does nothing (so a stray keypress can't kill
-a long transfer).
+`[`/`]` chunk size · `<`/`>` QR scale · **`p`** paste a resend list from the
+clipboard · **`o`** edit it · `r` restart cycle. Lowercase `q` does nothing
+(so a stray keypress can't kill a long transfer).
 
-In the graphical window, **`o`** opens an inline editor: type a seq-range
-list (`3-9,42`) or press **`v`** / `Ctrl-V` to paste one from the clipboard
-(a whole `qr-send … -only 3-9,42` line works — it grabs the part after
-`-only`). Backspace/Del erase a char, `Ctrl-W` a token, `Ctrl-U` the whole
-line. `Enter` applies, `Esc` cancels, empty sends everything again. Same
-effect as the `-only` flag, live.
+**`p`** reads the clipboard, pulls the seq ranges (a whole
+`qr-send … -only 3-9,42` line works — it takes the part after `-only`), and
+applies them as `-only` immediately. In the graphical window **`o`** opens an
+inline editor for manual tweaks: `v` / `Ctrl-V` pastes, Backspace/Del erase a
+char, `Ctrl-W` a token, `Ctrl-U` the line; `Enter` applies, `Esc` cancels,
+empty sends everything again.
 
 | flag | default | |
 |------|---------|--|
@@ -243,12 +243,18 @@ If a transfer is incomplete after a full cycle, `qr-recv` prints e.g.:
 Rerun `qr-send` with the **same input** plus those two flags (the seq→byte
 mapping depends on the chunk size, so it must match). `qr-send` then cycles
 only those codes, so the receiver — which keeps what it already has — fills
-the gaps without replaying the whole stream. If `qr-send` is already running,
-press **`o`** and paste the ranges instead of restarting it.
+the gaps without replaying the whole stream.
 
-`qr-recv` copies the missing ranges to the clipboard from the toast's
-**Copy ranges** button (or **Show** opens a terminal with the full command),
-so the round-trip is: copy on the receiver → `o`, `v`, Enter on the sender.
+If `qr-send` is already running, don't restart it: press **`p`** to read the
+clipboard and apply it as `-only` in one step, or **`o`** for the inline
+editor. So the round-trip is: **Copy ranges** on the receiver's toast → **`p`**
+on the sender.
+
+`qr-recv` also **remembers progress across restarts** — the received chunks
+are saved under `~/.local/state/qr-clip/<streamID>.qrc` (`$XDG_STATE_HOME` if
+set). If it's killed, dismissed, or you press the keybind again, a run
+against the *same* payload picks up where it left off. State files older than
+two weeks are pruned; a mismatched chunk size just starts fresh.
 
 The graphical window is the default; it needs X or Xwayland — including a
 plain `ssh -X` / X11-forwarded `$DISPLAY`. If the X connection can't be
@@ -310,6 +316,7 @@ internal/archive     tar pack/unpack for files + dirs (path-traversal guarded)
 internal/sys         clipboard read/write, per OS
 internal/notify      transient progress notification + dismiss-to-cancel (D-Bus, Linux)
 internal/singleton   one-qr-recv-at-a-time pidfile lock (Linux)
+internal/collector   … + resume-across-restarts state file (~/.local/state/qr-clip)
 internal/xwin        X11 fullscreen QR window + thin progress bar (Linux)
 scripts/selftest.sh  live end-to-end test (Linux)
 dist/*               committed prebuilt binaries (rebuild: make dist)

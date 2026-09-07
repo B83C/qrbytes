@@ -147,6 +147,20 @@ func run(ctx context.Context, o opts) error {
 	misses := 0
 	loggedStream := false
 
+	// Resume across restarts: when a stream is latched, merge whatever we saved
+	// from a previous run of the SAME payload. Then keep the state file fresh.
+	stateDir, stateErr := collector.StateDir()
+	if stateErr == nil {
+		collector.PruneState(stateDir, 14*24*time.Hour)
+		c.OnLock(func(id uint32) {
+			if n := collector.LoadInto(c, stateDir, id); n > 0 {
+				logf("resumed — %d chunks from a previous run", n)
+			}
+		})
+		defer c.Save(stateDir) // persist progress on ANY exit (dismiss, kill, give-up)
+	}
+	lastSave := time.Now()
+
 	ui := uiActive()
 	if ui {
 		logQuiet = true
@@ -249,7 +263,7 @@ func run(ctx context.Context, o opts) error {
 
 		elapsed := time.Since(start)
 		if !c.Locked() && elapsed >= o.noqr {
-			return done(ctx, ui, bar, prog, o.hold, c, start, extractTo,
+			return done(ctx, ui, bar, prog, actionCh, o.hold, c, start, extractTo,
 				fmt.Errorf("no QR code detected on screen (%s)", o.noqr))
 		}
 		// A big multi-hundred-frame stream legitimately takes many minutes;
@@ -263,9 +277,9 @@ func run(ctx context.Context, o opts) error {
 		}
 		if elapsed >= hardCap {
 			if c.Locked() {
-				return done(ctx, ui, bar, prog, o.hold, c, start, extractTo, incompleteErr("timeout after "+hardCap.String(), c))
+				return done(ctx, ui, bar, prog, actionCh, o.hold, c, start, extractTo, incompleteErr("timeout after "+hardCap.String(), c))
 			}
-			return done(ctx, ui, bar, prog, o.hold, c, start, extractTo,
+			return done(ctx, ui, bar, prog, actionCh, o.hold, c, start, extractTo,
 				fmt.Errorf("no QR code detected on screen (%s)", hardCap))
 		}
 
@@ -312,8 +326,13 @@ func run(ctx context.Context, o opts) error {
 		}
 		note(got > 0)
 
+		if stateErr == nil && got > 0 && time.Since(lastSave) > 3*time.Second {
+			c.Save(stateDir)
+			lastSave = time.Now()
+		}
+
 		if c.Complete() {
-			return done(ctx, ui, bar, prog, o.hold, c, start, extractTo, extract(c, o.outDir))
+			return done(ctx, ui, bar, prog, actionCh, o.hold, c, start, extractTo, extract(c, o.outDir))
 		}
 
 		if got > 0 {
@@ -327,11 +346,11 @@ func run(ctx context.Context, o opts) error {
 			// then stalled — the grid decoder misses a few codes per grab, so
 			// give the cycle a chance to bring the stragglers around.
 			if c.HaveHeader() && c.CyclesSeen >= o.cycles {
-				return done(ctx, ui, bar, prog, o.hold, c, start, extractTo, incompleteErr(fmt.Sprintf(
+				return done(ctx, ui, bar, prog, actionCh, o.hold, c, start, extractTo, incompleteErr(fmt.Sprintf(
 					"sender looped %d× and %d/%d chunks still missing", c.CyclesSeen, c.Total-c.Count(), c.Total), c))
 			}
 			if c.CyclesSeen >= 1 && time.Since(lastProgress) >= o.give {
-				return done(ctx, ui, bar, prog, o.hold, c, start, extractTo,
+				return done(ctx, ui, bar, prog, actionCh, o.hold, c, start, extractTo,
 					incompleteErr(fmt.Sprintf("stalled — no new chunk for %s after a full cycle", o.give), c))
 			}
 		}
@@ -341,7 +360,7 @@ func run(ctx context.Context, o opts) error {
 // done posts the final status (terminal line, progress line, notification) and
 // returns err (nil = success). The notification is transient — it expires on
 // its own; the caller closes the progress line via its deferred Close.
-func done(ctx context.Context, ui bool, bar *xwin.Bar, prog *notify.Progress, hold time.Duration, c *collector.Collector, start time.Time, extractTo string, err error) error {
+func done(ctx context.Context, ui bool, bar *xwin.Bar, prog *notify.Progress, actionCh <-chan string, hold time.Duration, c *collector.Collector, start time.Time, extractTo string, err error) error {
 	if bar != nil {
 		if err == nil {
 			bar.Set(1, 0) // all green
@@ -390,14 +409,44 @@ func done(ctx context.Context, ui bool, bar *xwin.Bar, prog *notify.Progress, ho
 			}
 		}
 	} else if prog != nil && c.Locked() {
-		// leave the toast (and its buttons) up a while, then clear it — unless
-		// the action handler already cancelled us (Retry / dismiss).
-		select {
-		case <-ctx.Done():
-			return err // a Retry/dismiss fired; leave its toast alone
-		case <-time.After(linger):
+		// Keep the final toast up. Its buttons still work: Copy ranges / Show
+		// act and re-post the toast; Retry / dismiss cancel ctx and end the
+		// wait. (retry/dismiss are handled by the action goroutine.)
+		repost := func(did string) {
+			re := []notify.Action{retry}
+			title, body := "qr-clip ✓ received", "done"
+			if c.MissingRanges() != "" {
+				re = append(re,
+					notify.Action{Key: "copy", Label: "Copy ranges"},
+					notify.Action{Key: "show", Label: "Show"})
+				title = "qr-clip ✗ incomplete"
+				body = fmt.Sprintf("missing %s  (chunk %d)", c.MissingRanges(), c.ChunkSize())
+			}
+			if did != "" {
+				body = "✓ " + did + "\n" + body
+			}
+			prog.Done(title, body, re...)
 		}
-		prog.Close()
+		deadline := time.After(linger)
+		for {
+			select {
+			case <-ctx.Done():
+				return err
+			case <-deadline:
+				prog.Close()
+				return err
+			case key := <-actionCh:
+				switch key {
+				case "copy":
+					sys.Copy([]byte(c.MissingRanges()))
+					repost("ranges copied")
+				case "show":
+					showText(resumeCmd(c))
+					repost("opened resume command")
+				}
+				deadline = time.After(linger) // reset — the user is interacting
+			}
+		}
 	}
 	return err
 }

@@ -145,7 +145,7 @@ func runGUI(m model) error {
 			if m.sel != nil {
 				sub = fmt.Sprintf(" (resend %d)", len(m.sel))
 			}
-			status += fmt.Sprintf("   seq %d-%d / %d%s   cycle %d   %v/frame   chunk %d  scale %d   [Q]uit [o]nly [space]pause [+/-]speed [ ][ ]chunk [<>]scale",
+			status += fmt.Sprintf("   seq %d-%d / %d%s   cycle %d   %v/frame   chunk %d  scale %d   [Q]uit [o]nly [p]aste [space]pause [+/-]speed [ ][ ]chunk [<>]scale",
 				seqLo, seqHi, m.total, sub, m.cycle, m.delay.Round(time.Millisecond), m.st.ChunkSize(), scale)
 		default:
 			status += "   whole payload — one screenshot   [Q]uit"
@@ -256,6 +256,15 @@ func runGUI(m model) error {
 							editBuf = ""
 						}
 						redraw()
+					}
+				case 'p', 'P', 0x16: // paste clipboard, apply as -only immediately
+					if m.whole == "" {
+						if b, err := sys.Paste(); err == nil {
+							editBuf = sanitizeRanges(string(b))
+							applyOnly()
+							editBuf = ""
+							redraw()
+						}
 					}
 				case '[', ']': // chunk size ∓ (not while resuming a fixed selection)
 					if m.whole == "" && m.sel == nil {

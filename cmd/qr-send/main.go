@@ -38,6 +38,7 @@ import (
 	"qr-clip/internal/input"
 	"qr-clip/internal/payload"
 	"qr-clip/internal/qrterm"
+	"qr-clip/internal/sys"
 	"qr-clip/internal/wire"
 )
 
@@ -513,6 +514,24 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, m.tick()
 		case "r", "R":
 			m.off, m.cycle = 0, 0
+			return m, nil
+		case "p", "P", "ctrl+v": // paste a seq-range list, resend just those
+			if m.whole == "" {
+				if b, err := sys.Paste(); err == nil {
+					if sel, e := wire.ParseRanges(sanitizeRanges(string(b))); e == nil {
+						m.sel = sel
+						m.rebuild(m.st.ChunkSize())
+						m.off, m.cycle = 0, 0
+						m.relayout()
+					}
+				}
+			}
+			return m, nil
+		case "o", "O": // clear the resend list — send everything again
+			m.sel = nil
+			m.rebuild(m.st.ChunkSize())
+			m.off, m.cycle = 0, 0
+			m.relayout()
 			return m, nil
 		}
 		return m, nil
