@@ -170,6 +170,8 @@ func run(ctx context.Context, o opts) error {
 		}
 		prog = notify.New()
 	}
+	var actedAt time.Time
+	var actedMsg string
 	note := func(force bool) {
 		if bar != nil {
 			bar.Set(c.Count(), c.Total)
@@ -186,7 +188,11 @@ func run(ctx context.Context, o opts) error {
 				notify.Action{Key: "copy", Label: "Copy ranges"},
 				notify.Action{Key: "show", Label: "Show"})
 		}
-		prog.Show("qr-clip — receiving", noteBody(c), acts...)
+		body := noteBody(c)
+		if actedMsg != "" && time.Since(actedAt) < 6*time.Second {
+			body = actedMsg + "\n" + body
+		}
+		prog.Show("qr-clip — receiving", body, acts...)
 	}
 
 	// Actions from the toast arrive on another goroutine; forward the ones that
@@ -222,10 +228,13 @@ func run(ctx context.Context, o opts) error {
 				switch key {
 				case "copy":
 					sys.Copy([]byte(c.MissingRanges()))
+					actedMsg = "✓ ranges copied — still receiving"
 				case "show":
 					showText(resumeCmd(c))
+					actedMsg = "✓ opened resume command — still receiving"
 				}
-				note(true) // clicking an action closed the toast — bring it back
+				actedAt = time.Now()
+				note(true) // the click closed the toast — bring it back, updated
 			default:
 				return
 			}
@@ -267,6 +276,9 @@ func run(ctx context.Context, o opts) error {
 				prog.Close() // dismissed / Ctrl-C — leave no toast
 			}
 			return fmt.Errorf("interrupted")
+		case key := <-actionCh: // an action clicked — handle it now, don't wait for a grab
+			actionCh <- key // put it back for handleActions at the loop top
+			continue
 		case img = <-frames:
 			if img == nil {
 				return fmt.Errorf("screenshot backend stopped")

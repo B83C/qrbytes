@@ -125,6 +125,9 @@ func watch(p *Progress) {
 			case "org.freedesktop.Notifications.ActionInvoked":
 				if len(sig.Body) >= 2 {
 					if key, _ := sig.Body[1].(string); key != "" {
+						// the daemon closes the toast on a click; forget the id
+						// so the next Show() creates a fresh one
+						p.setID(0)
 						p.fireAction(key)
 					}
 				}
