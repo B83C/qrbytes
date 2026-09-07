@@ -100,6 +100,9 @@ func runGUI(m model) error {
 	// "only" editor state (declared here so redraw can show the prompt)
 	editing := false
 	editBuf := ""
+	var flash string // transient status message
+	var flashAt time.Time
+	say := func(s string) { flash, flashAt = s, time.Now() }
 
 	allFit := false
 	layout := func() {
@@ -136,6 +139,9 @@ func runGUI(m model) error {
 			return
 		}
 		status := fmt.Sprintf("qr-clip  %08x", m.id)
+		if flash != "" && time.Since(flashAt) < 3*time.Second {
+			status += "   ‹ " + flash + " ›"
+		}
 		switch {
 		case editing:
 			status += fmt.Sprintf("   only seqs: %s_   ([v]paste ^U clear ^W del-word · Enter apply · Esc cancel · empty = all)", editBuf)
@@ -255,17 +261,36 @@ func runGUI(m model) error {
 						} else {
 							editBuf = ""
 						}
+						say("editing resend list")
 						redraw()
 					}
 				case 'p', 'P', 0x16: // paste clipboard, apply as -only immediately
-					if m.whole == "" {
-						if b, err := sys.Paste(); err == nil {
-							editBuf = sanitizeRanges(string(b))
-							applyOnly()
-							editBuf = ""
-							redraw()
-						}
+					if m.whole != "" {
+						say("payload is a single QR — nothing to select")
+						redraw()
+						break
 					}
+					b, err := sys.Paste()
+					if err != nil {
+						say("clipboard read failed: " + err.Error())
+						redraw()
+						break
+					}
+					raw := sanitizeRanges(string(b))
+					if _, perr := wire.ParseRanges(raw); perr != nil || raw == "" {
+						say(fmt.Sprintf("clipboard has no seq list: %.24q", strings.TrimSpace(string(b))))
+						redraw()
+						break
+					}
+					editBuf = raw
+					applyOnly()
+					editBuf = ""
+					if m.sel == nil {
+						say(fmt.Sprintf("resending all %d", m.total))
+					} else {
+						say(fmt.Sprintf("resending %d: %s", len(m.sel), wire.FormatRanges(m.sel)))
+					}
+					redraw()
 				case '[', ']': // chunk size ∓ (not while resuming a fixed selection)
 					if m.whole == "" && m.sel == nil {
 						cs := m.st.ChunkSize()
@@ -283,6 +308,7 @@ func runGUI(m model) error {
 						m.off, m.cycle = 0, 0
 						if m.rebuild(cs) == nil {
 							layout()
+							say(fmt.Sprintf("chunk %d", m.st.ChunkSize()))
 							redraw()
 						}
 					}
@@ -290,12 +316,14 @@ func runGUI(m model) error {
 					if scale > 2 {
 						scale--
 						layout()
+						say(fmt.Sprintf("scale %d", scale))
 						redraw()
 					}
 				case '>', '.': // scale up
 					if m.modules*(scale+1) <= aw && m.modules*(scale+1) <= ah {
 						scale++
 						layout()
+						say(fmt.Sprintf("scale %d", scale))
 						redraw()
 					}
 				}
