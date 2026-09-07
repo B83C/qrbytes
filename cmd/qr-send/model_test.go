@@ -6,6 +6,23 @@ import (
 	"qr-clip/internal/wire"
 )
 
+func TestDelWord(t *testing.T) {
+	cases := [][2]string{
+		{"3-9,42", "3-9"},
+		{"3-9,42,", "3-9"},
+		{"3-9, 42 ", "3-9"},
+		{"42", ""},
+		{"", ""},
+		{"3-9,", ""},
+		{"1,2,3", "1,2"},
+	}
+	for _, c := range cases {
+		if got := delWord(c[0]); got != c[1] {
+			t.Fatalf("delWord(%q) = %q, want %q", c[0], got, c[1])
+		}
+	}
+}
+
 func TestSanitizeRanges(t *testing.T) {
 	// full resume command -> just the ranges after -only
 	if got := sanitizeRanges("qr-send <same files> -chunk 256 -only 3-9,42\n"); got != "3-9,42" {

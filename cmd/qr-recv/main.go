@@ -169,28 +169,6 @@ func run(ctx context.Context, o opts) error {
 			}
 		}
 		prog = notify.New()
-		go func() {
-			for {
-				select {
-				case <-ctx.Done():
-					return
-				case <-prog.Closed(): // swipe / × cancels the run
-					cancel()
-					return
-				case key := <-prog.Actions():
-					switch key {
-					case "retry":
-						restartSelf() // singleton lock ends this run
-						cancel()
-						return
-					case "copy":
-						sys.Copy([]byte(c.MissingRanges()))
-					case "show":
-						showText(resumeCmd(c))
-					}
-				}
-			}
-		}()
 	}
 	note := func(force bool) {
 		if bar != nil {
@@ -211,10 +189,55 @@ func run(ctx context.Context, o opts) error {
 		prog.Show("qr-clip — receiving", noteBody(c), acts...)
 	}
 
+	// Actions from the toast arrive on another goroutine; forward the ones that
+	// need the collector to the main loop (which owns it) via actionCh.
+	actionCh := make(chan string, 4)
+	if prog != nil {
+		go func() {
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-prog.Closed(): // swipe / × cancels the run
+					cancel()
+					return
+				case key := <-prog.Actions():
+					if key == "retry" {
+						restartSelf() // singleton lock ends this run
+						cancel()
+						return
+					}
+					select {
+					case actionCh <- key:
+					default:
+					}
+				}
+			}
+		}()
+	}
+	handleActions := func() {
+		for {
+			select {
+			case key := <-actionCh:
+				switch key {
+				case "copy":
+					sys.Copy([]byte(c.MissingRanges()))
+				case "show":
+					showText(resumeCmd(c))
+				}
+				note(true) // clicking an action closed the toast — bring it back
+			default:
+				return
+			}
+		}
+	}
+
 	extractTo := ""
 	// filled in once the header says it's an archive
 
 	for {
+		handleActions() // service Copy ranges / Show from the toast
+
 		elapsed := time.Since(start)
 		if !c.Locked() && elapsed >= o.noqr {
 			return done(ctx, ui, bar, prog, o.hold, c, start, extractTo,

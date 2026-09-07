@@ -20,6 +20,22 @@ import (
 	"qr-clip/internal/xwin"
 )
 
+// delWord drops the trailing run of digits/'-' plus any trailing separators,
+// like readline's Ctrl-W over a "3-9,42" list.
+func delWord(s string) string {
+	s = strings.TrimRight(s, " ,")
+	i := len(s)
+	for i > 0 {
+		c := s[i-1]
+		if (c >= '0' && c <= '9') || c == '-' {
+			i--
+			continue
+		}
+		break
+	}
+	return strings.TrimRight(s[:i], " ,")
+}
+
 // sanitizeRanges pulls a seq-range list out of pasted text. If the paste
 // contains "-only", takes what follows it; otherwise the whole string. Then
 // keeps only digits, '-', ',' and spaces.
@@ -122,7 +138,7 @@ func runGUI(m model) error {
 		status := fmt.Sprintf("qr-clip  %08x", m.id)
 		switch {
 		case editing:
-			status += fmt.Sprintf("   only seqs: %s_   (type / [v]paste · Enter apply · Esc cancel · empty = all)", editBuf)
+			status += fmt.Sprintf("   only seqs: %s_   ([v]paste ^U clear ^W del-word · Enter apply · Esc cancel · empty = all)", editBuf)
 		case m.whole == "":
 			seqLo, seqHi := m.seqAt(first), m.seqAt(max(first, last-1))
 			sub := ""
@@ -195,11 +211,15 @@ func runGUI(m model) error {
 					case '\n': // apply
 						editing = false
 						applyOnly()
-					case 0x08: // backspace
+					case 0x08, 0x7f: // backspace / delete
 						if editBuf != "" {
 							editBuf = editBuf[:len(editBuf)-1]
 						}
-					case 'v', 'V': // paste clipboard
+					case 0x15: // Ctrl-U — clear the buffer
+						editBuf = ""
+					case 0x17: // Ctrl-W — delete the last token
+						editBuf = delWord(editBuf)
+					case 'v', 'V', 0x16: // v or Ctrl-V — paste clipboard
 						if b, err := sys.Paste(); err == nil {
 							editBuf += sanitizeRanges(string(b))
 						}

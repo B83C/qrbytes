@@ -211,9 +211,10 @@ Keys (GUI + TUI): **`Q`** or `esc` quit · `space` pause · `+`/`-` speed ·
 a long transfer).
 
 In the graphical window, **`o`** opens an inline editor: type a seq-range
-list (`3-9,42`) or press **`v`** to paste one from the clipboard (a whole
-`qr-send … -only 3-9,42` line works — it grabs the part after `-only`),
-`Enter` to apply, `Esc` to cancel, empty to send everything again. Same
+list (`3-9,42`) or press **`v`** / `Ctrl-V` to paste one from the clipboard
+(a whole `qr-send … -only 3-9,42` line works — it grabs the part after
+`-only`). Backspace/Del erase a char, `Ctrl-W` a token, `Ctrl-U` the whole
+line. `Enter` applies, `Esc` cancels, empty sends everything again. Same
 effect as the `-only` flag, live.
 
 | flag | default | |

@@ -402,6 +402,12 @@ func keysym(c *xgb.Conn, code xproto.Keycode, state uint16) rune {
 		return '\n'
 	case 0xff08:
 		return 0x08 // backspace
+	case 0xffff, 0xff9f:
+		return 0x7f // delete
+	}
+	// Ctrl+letter -> control code (Ctrl-U = 0x15, Ctrl-W = 0x17, …)
+	if state&xproto.ModMaskControl != 0 && ks >= 'a' && ks <= 'z' {
+		return rune(ks & 0x1f)
 	}
 	if ks >= 0x20 && ks <= 0x7e {
 		return rune(ks)
