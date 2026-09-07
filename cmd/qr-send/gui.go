@@ -6,6 +6,7 @@ import (
 	"image/color"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -14,9 +15,29 @@ import (
 	"golang.org/x/image/math/fixed"
 
 	"qr-clip/internal/qrterm"
+	"qr-clip/internal/sys"
 	"qr-clip/internal/wire"
 	"qr-clip/internal/xwin"
 )
+
+// sanitizeRanges pulls a seq-range list out of pasted text. If the paste
+// contains "-only", takes what follows it; otherwise the whole string. Then
+// keeps only digits, '-', ',' and spaces.
+func sanitizeRanges(s string) string {
+	if i := strings.LastIndex(s, "-only"); i >= 0 {
+		s = s[i+len("-only"):]
+	}
+	if i := strings.IndexByte(s, '\n'); i >= 0 {
+		s = s[:i]
+	}
+	var b strings.Builder
+	for _, r := range s {
+		if (r >= '0' && r <= '9') || r == '-' || r == ',' || r == ' ' {
+			b.WriteRune(r)
+		}
+	}
+	return strings.TrimSpace(b.String())
+}
 
 // runGUI shows the QR in a full-screen borderless window. A whole-payload code
 // is shown static; a chunk grid cycles whatever doesn't fit at once. Returns an
@@ -60,6 +81,10 @@ func runGUI(m model) error {
 		}
 	}
 
+	// "only" editor state (declared here so redraw can show the prompt)
+	editing := false
+	editBuf := ""
+
 	allFit := false
 	layout := func() {
 		m.withHeaderCell = m.whole == ""
@@ -95,15 +120,18 @@ func runGUI(m model) error {
 			return
 		}
 		status := fmt.Sprintf("qr-clip  %08x", m.id)
-		if m.whole == "" {
+		switch {
+		case editing:
+			status += fmt.Sprintf("   only seqs: %s_   (type / [v]paste · Enter apply · Esc cancel · empty = all)", editBuf)
+		case m.whole == "":
 			seqLo, seqHi := m.seqAt(first), m.seqAt(max(first, last-1))
 			sub := ""
 			if m.sel != nil {
 				sub = fmt.Sprintf(" (resend %d)", len(m.sel))
 			}
-			status += fmt.Sprintf("   seq %d-%d / %d%s   cycle %d   %v/frame   chunk %d  scale %d   [Q]uit [space]pause [+/-]speed [ ][ ]chunk [<>]scale",
+			status += fmt.Sprintf("   seq %d-%d / %d%s   cycle %d   %v/frame   chunk %d  scale %d   [Q]uit [o]nly [space]pause [+/-]speed [ ][ ]chunk [<>]scale",
 				seqLo, seqHi, m.total, sub, m.cycle, m.delay.Round(time.Millisecond), m.st.ChunkSize(), scale)
-		} else {
+		default:
 			status += "   whole payload — one screenshot   [Q]uit"
 		}
 		// small per-frame jitter helps gozxing pick up codes it missed
@@ -113,6 +141,19 @@ func runGUI(m model) error {
 	redraw()
 
 	static := m.whole != ""
+
+	// press o to type/paste a seq range list, Enter applies it.
+	applyOnly := func() {
+		s := strings.TrimSpace(editBuf)
+		if s == "" || s == "all" || s == "*" {
+			m.sel = nil
+		} else if sel, err := wire.ParseRanges(s); err == nil {
+			m.sel = sel
+			m.rebuild(m.st.ChunkSize()) // clamps sel to in-range seqs
+		}
+		m.off, m.cycle = 0, 0
+		layout()
+	}
 
 	tick := time.NewTicker(m.delay)
 	defer tick.Stop()
@@ -147,6 +188,29 @@ func runGUI(m model) error {
 			case xwin.Resize:
 				win.Repaint()
 			case xwin.Key:
+				if editing {
+					switch e.Rune {
+					case 0x1b: // cancel
+						editing, editBuf = false, ""
+					case '\n': // apply
+						editing = false
+						applyOnly()
+					case 0x08: // backspace
+						if editBuf != "" {
+							editBuf = editBuf[:len(editBuf)-1]
+						}
+					case 'v', 'V': // paste clipboard
+						if b, err := sys.Paste(); err == nil {
+							editBuf += sanitizeRanges(string(b))
+						}
+					default:
+						if (e.Rune >= '0' && e.Rune <= '9') || e.Rune == '-' || e.Rune == ',' || e.Rune == ' ' {
+							editBuf += string(e.Rune)
+						}
+					}
+					redraw()
+					break
+				}
 				switch e.Rune {
 				case 'Q', 0x1b:
 					return nil
@@ -163,6 +227,16 @@ func runGUI(m model) error {
 				case 'r', 'R':
 					m.off, m.cycle = 0, 0
 					redraw()
+				case 'o', 'O': // edit the "only" seq list
+					if m.whole == "" {
+						editing = true
+						if m.sel != nil {
+							editBuf = wire.FormatRanges(m.sel)
+						} else {
+							editBuf = ""
+						}
+						redraw()
+					}
 				case '[', ']': // chunk size ∓ (not while resuming a fixed selection)
 					if m.whole == "" && m.sel == nil {
 						cs := m.st.ChunkSize()
@@ -198,7 +272,7 @@ func runGUI(m model) error {
 				}
 			}
 		case <-tick.C:
-			if paused || static {
+			if paused || static || editing {
 				continue
 			}
 			if allFit {

@@ -200,7 +200,15 @@ func run(ctx context.Context, o opts) error {
 			return
 		}
 		lastNote = time.Now()
-		prog.Show("qr-clip — receiving", noteBody(c))
+		acts := []notify.Action{{Key: "retry", Label: "Retry"}}
+		// once the sender has looped and gaps remain, offer the resume actions
+		// mid-flight — no need to wait for the transfer to give up.
+		if c.HaveHeader() && c.CyclesSeen >= 1 && len(c.Missing()) > 0 {
+			acts = append(acts,
+				notify.Action{Key: "copy", Label: "Copy ranges"},
+				notify.Action{Key: "show", Label: "Show"})
+		}
+		prog.Show("qr-clip — receiving", noteBody(c), acts...)
 	}
 
 	extractTo := ""

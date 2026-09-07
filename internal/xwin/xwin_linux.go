@@ -400,6 +400,8 @@ func keysym(c *xgb.Conn, code xproto.Keycode, state uint16) rune {
 		return 0x1b // esc
 	case 0xff0d, 0xff8d:
 		return '\n'
+	case 0xff08:
+		return 0x08 // backspace
 	}
 	if ks >= 0x20 && ks <= 0x7e {
 		return rune(ks)

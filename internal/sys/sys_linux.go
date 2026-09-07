@@ -13,3 +13,8 @@ func Copy(data []byte) error {
 	cmd.Stdin = bytes.NewReader(data)
 	return cmd.Run()
 }
+
+// Paste reads the Wayland clipboard via wl-paste (byte-exact, best effort).
+func Paste() ([]byte, error) {
+	return exec.Command("wl-paste", "--no-newline").Output()
+}

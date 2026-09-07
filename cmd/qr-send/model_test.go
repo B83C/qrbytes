@@ -6,6 +6,21 @@ import (
 	"qr-clip/internal/wire"
 )
 
+func TestSanitizeRanges(t *testing.T) {
+	// full resume command -> just the ranges after -only
+	if got := sanitizeRanges("qr-send <same files> -chunk 256 -only 3-9,42\n"); got != "3-9,42" {
+		t.Fatalf("full cmd: got %q", got)
+	}
+	// bare ranges pass through
+	if got := sanitizeRanges("  42, 55-58 ,120 "); got != "42, 55-58 ,120" {
+		t.Fatalf("bare: got %q", got)
+	}
+	sel, err := wire.ParseRanges(sanitizeRanges("qr-send x -only 42,55-58,120"))
+	if err != nil || wire.FormatRanges(sel) != "42,55-58,120" {
+		t.Fatalf("sel=%v err=%v", sel, err)
+	}
+}
+
 func TestModelSelectionCyclesOnlyChosenSeqs(t *testing.T) {
 	raw := make([]byte, 4000)
 	for i := range raw {
