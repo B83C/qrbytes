@@ -1,0 +1,63 @@
+name: release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.22'
+
+      - run: go test ./...
+
+      - name: build all targets
+        run: |
+          mkdir -p dist
+          for t in linux/amd64 linux/arm64 windows/amd64 windows/arm64 darwin/amd64 darwin/arm64; do
+            os=${t%/*}; arch=${t#*/}; ext=; [ "$os" = windows ] && ext=.exe
+            for cmd in qr-send qr-recv; do
+              CGO_ENABLED=0 GOOS=$os GOARCH=$arch \
+                go build -trimpath -ldflags='-s -w' -o dist/$cmd.$os-$arch$ext ./cmd/$cmd
+            done
+          done
+          ls -la dist
+
+      - name: package
+        run: |
+          ver=${GITHUB_REF_NAME}
+          cd dist
+          # one archive per OS: both binaries + the matching installer + README
+          cp ../README.md ../install.sh ../install.ps1 .
+          for pair in "linux:tar.gz" "darwin:tar.gz" "windows:zip"; do
+            os=${pair%:*}; fmt=${pair#*:}
+            for arch in amd64 arm64; do
+              ext=; [ "$os" = windows ] && ext=.exe
+              stage="qr-clip-$os-$arch"
+              mkdir -p "$stage"
+              cp "qr-send.$os-$arch$ext" "$stage/qr-send$ext"
+              cp "qr-recv.$os-$arch$ext" "$stage/qr-recv$ext"
+              cp README.md "$stage/"
+              [ "$os" = windows ] && cp install.ps1 "$stage/" || cp install.sh "$stage/"
+              if [ "$fmt" = zip ]; then zip -qr "$stage.zip" "$stage"; else tar czf "$stage.tar.gz" "$stage"; fi
+              rm -rf "$stage"
+            done
+          done
+          sha256sum qr-clip-*.tar.gz qr-clip-*.zip > SHA256SUMS
+          ls -la
+
+      - name: create release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/qr-clip-*.tar.gz
+            dist/qr-clip-*.zip
+            dist/SHA256SUMS
+          generate_release_notes: true

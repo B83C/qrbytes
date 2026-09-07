@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"time"
 )
 
@@ -21,15 +22,23 @@ import (
 const stateMagic = "QRC1"
 
 // StateDir returns the directory qr-clip keeps partial-transfer state in,
-// creating it. Honours $XDG_STATE_HOME, else ~/.local/state.
+// creating it: $XDG_STATE_HOME (or ~/.local/state) on unix, %LOCALAPPDATA%
+// (or ~/AppData/Local) on Windows.
 func StateDir() (string, error) {
 	base := os.Getenv("XDG_STATE_HOME")
+	if base == "" && runtime.GOOS == "windows" {
+		base = os.Getenv("LOCALAPPDATA")
+	}
 	if base == "" {
 		home, err := os.UserHomeDir()
 		if err != nil {
 			return "", err
 		}
-		base = filepath.Join(home, ".local", "state")
+		if runtime.GOOS == "windows" {
+			base = filepath.Join(home, "AppData", "Local")
+		} else {
+			base = filepath.Join(home, ".local", "state")
+		}
 	}
 	dir := filepath.Join(base, "qr-clip")
 	if err := os.MkdirAll(dir, 0o700); err != nil {

@@ -4,7 +4,7 @@ BUILD   := CGO_ENABLED=0 $(GO) build -trimpath -ldflags='$(LDFLAGS)'
 PREFIX  ?= $(HOME)/.local
 
 # platform matrix for `dist` / `archive`
-PLATFORMS := linux/amd64 linux/arm64 windows/amd64 windows/arm64
+PLATFORMS := linux/amd64 linux/arm64 windows/amd64 windows/arm64 darwin/amd64 darwin/arm64
 
 .PHONY: all test install clean dist archive
 
