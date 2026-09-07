@@ -1,42 +1,47 @@
 // Package notify shows one transient desktop notification, updated in place to
-// report progress, then cleared shortly after the transfer ends. All
-// best-effort: a no-op when there is no notification service.
+// report progress, then cleared shortly after the transfer ends. It can carry
+// action buttons; invocations arrive on Actions(). All best-effort — a no-op
+// when there is no notification service.
 package notify
 
 import "sync"
 
+// Action is one button: Key is returned on Actions() when clicked, Label is
+// what the user sees.
+type Action struct{ Key, Label string }
+
 // Progress is a handle to one notification that gets replaced in place.
 type Progress struct {
-	mu     sync.Mutex
-	id     uint32
-	closed chan struct{} // fires once when the user dismisses the toast
+	mu      sync.Mutex
+	id      uint32
+	closed  chan struct{}
+	actions chan string
 }
 
-// New starts a progress notification. Closed() fires if the user dismisses it.
+// New starts a progress notification. Closed() fires if the user dismisses it;
+// Actions() delivers the Key of any button they click.
 func New() *Progress {
-	p := &Progress{closed: make(chan struct{})}
-	p.id = show(0, "qr-clip", "scanning for a QR code…", false, 0)
-	watchClosed(p) // one watcher; it reads currentID() on every signal
+	p := &Progress{closed: make(chan struct{}), actions: make(chan string, 4)}
+	p.id = show(0, "qr-clip", "scanning for a QR code…", 0, nil)
+	watch(p)
 	return p
 }
 
-// Show updates the notification (creating it if the daemon dropped it). It
-// stays up while the transfer runs; the caller refreshes it as progress
-// changes and replaces it with Done at the end.
-func (p *Progress) Show(summary, body string) {
+// Show updates the notification with summary/body and (re)sets its buttons. It
+// stays up while the transfer runs.
+func (p *Progress) Show(summary, body string, actions ...Action) {
 	if p == nil {
 		return
 	}
-	id := show(p.currentID(), summary, body, false, 0)
-	p.setID(id)
+	p.setID(show(p.currentID(), summary, body, 0, actions))
 }
 
-// Done posts the final line with a short expiry; Close then clears it.
-func (p *Progress) Done(summary, body string, ok bool) {
+// Done posts the final line (short expiry) with optional buttons.
+func (p *Progress) Done(summary, body string, actions ...Action) {
 	if p == nil {
 		return
 	}
-	p.setID(show(p.currentID(), summary, body, false, 5000))
+	p.setID(show(p.currentID(), summary, body, 8000, actions))
 }
 
 // Close dismisses the notification immediately.
@@ -50,13 +55,20 @@ func (p *Progress) Close() {
 	}
 }
 
-// Closed returns a channel closed when the user dismisses the toast (never
-// fires if there is no notification service). Nil-safe.
+// Closed is closed when the user dismisses the toast. Nil-safe.
 func (p *Progress) Closed() <-chan struct{} {
 	if p == nil {
 		return nil
 	}
 	return p.closed
+}
+
+// Actions delivers the Key of each button the user clicks. Nil-safe.
+func (p *Progress) Actions() <-chan string {
+	if p == nil {
+		return nil
+	}
+	return p.actions
 }
 
 func (p *Progress) currentID() uint32 {
@@ -76,5 +88,12 @@ func (p *Progress) markClosed() {
 	case <-p.closed:
 	default:
 		close(p.closed)
+	}
+}
+
+func (p *Progress) fireAction(key string) {
+	select {
+	case p.actions <- key:
+	default:
 	}
 }

@@ -92,6 +92,14 @@ seconds after finishing. It's always the same toast (replaced, never stacked).
 **Dismissing it (swipe / ×) cancels the transfer.** A run that never sees a QR
 closes the toast silently.
 
+If the daemon supports notification **actions** (mako, dunst, GNOME, …) the
+toast carries buttons:
+
+- **Retry** — restart `qr-recv` with the same args (fresh scan).
+- on an incomplete transfer, **Copy ranges** (the missing seqs onto the
+  clipboard) and **Show** (opens a small terminal with the full
+  `qr-send … -chunk N -only …` line as selectable text).
+
 Only one `qr-recv` runs at a time: pressing the keybind again **ends the
 previous run** (and its toast / screen line) before starting.
 

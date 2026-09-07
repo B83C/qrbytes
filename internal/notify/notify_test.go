@@ -6,15 +6,15 @@ import "testing"
 func TestProgressNilAndNoService(t *testing.T) {
 	var p *Progress
 	p.Show("a", "b")
-	p.Done("a", "b", true)
+	p.Done("a", "b")
 	p.Close()
 	if p.Closed() != nil {
 		t.Fatal("nil Progress Closed() should be nil")
 	}
 
-	q := &Progress{closed: make(chan struct{})}
-	q.Show("x", "y") // no bus in tests -> id stays 0, must not panic
-	q.Done("x", "y", false)
+	q := &Progress{closed: make(chan struct{}), actions: make(chan string, 4)}
+	q.Show("x", "y", Action{"retry", "Retry"}) // no bus -> id 0, must not panic
+	q.Done("x", "y", Action{"copy", "Copy"})
 	q.markClosed()
 	select {
 	case <-q.Closed():
@@ -22,4 +22,9 @@ func TestProgressNilAndNoService(t *testing.T) {
 		t.Fatal("markClosed did not close the channel")
 	}
 	q.markClosed() // idempotent
+
+	q.fireAction("retry")
+	if got := <-q.Actions(); got != "retry" {
+		t.Fatalf("Actions() = %q", got)
+	}
 }

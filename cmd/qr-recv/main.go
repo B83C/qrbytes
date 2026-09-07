@@ -169,12 +169,26 @@ func run(ctx context.Context, o opts) error {
 			}
 		}
 		prog = notify.New()
-		// dismissing the toast (swipe / click ×) cancels the run
 		go func() {
-			select {
-			case <-prog.Closed():
-				cancel()
-			case <-ctx.Done():
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-prog.Closed(): // swipe / × cancels the run
+					cancel()
+					return
+				case key := <-prog.Actions():
+					switch key {
+					case "retry":
+						restartSelf() // singleton lock ends this run
+						cancel()
+						return
+					case "copy":
+						sys.Copy([]byte(c.MissingRanges()))
+					case "show":
+						showText(resumeCmd(c))
+					}
+				}
 			}
 		}()
 	}
@@ -292,17 +306,27 @@ func done(ctx context.Context, ui bool, bar *xwin.Bar, prog *notify.Progress, ho
 			bar.Set(c.Count(), c.Total)
 		}
 	}
+	retry := notify.Action{Key: "retry", Label: "Retry"}
+	linger := 4 * time.Second
 	if prog != nil {
 		switch {
 		case err == nil && c.Mode == wire.ModeArchive:
-			prog.Done("qr-clip ✓ received", extractSummary(c, extractTo), true)
+			prog.Done("qr-clip ✓ received", extractSummary(c, extractTo), retry)
 		case err == nil:
-			prog.Done("qr-clip ✓ received", fmt.Sprintf("%d bytes on the clipboard", c.OrigLen), true)
+			prog.Done("qr-clip ✓ received", fmt.Sprintf("%d bytes on the clipboard", c.OrigLen), retry)
 		case !c.Locked():
-			// never saw a QR — don't leave a toast about it
-			prog.Close()
+			prog.Close() // never saw a QR — no toast about it
 		default:
-			prog.Done("qr-clip ✗ failed", err.Error(), false)
+			// incomplete: offer resume actions and keep the toast up longer so
+			// the buttons are clickable.
+			body := err.Error()
+			if r := c.MissingRanges(); r != "" {
+				body = fmt.Sprintf("missing %s  (chunk %d)", r, c.ChunkSize())
+			}
+			prog.Done("qr-clip ✗ incomplete", body, retry,
+				notify.Action{Key: "copy", Label: "Copy ranges"},
+				notify.Action{Key: "show", Label: "Show"})
+			linger = 20 * time.Second
 		}
 	}
 
@@ -323,11 +347,12 @@ func done(ctx context.Context, ui bool, bar *xwin.Bar, prog *notify.Progress, ho
 			}
 		}
 	} else if prog != nil && c.Locked() {
-		// leave the final toast / green line up for a few seconds, then clear
-		// it so nothing lingers.
+		// leave the toast (and its buttons) up a while, then clear it — unless
+		// the action handler already cancelled us (Retry / dismiss).
 		select {
 		case <-ctx.Done():
-		case <-time.After(4 * time.Second):
+			return err // a Retry/dismiss fired; leave its toast alone
+		case <-time.After(linger):
 		}
 		prog.Close()
 	}
@@ -390,13 +415,21 @@ func extract(c *collector.Collector, outDir string) error {
 }
 
 func incompleteErr(reason string, c *collector.Collector) error {
-	ranges := c.MissingRanges()
-	msg := fmt.Sprintf("%s — got %d/%d, missing %s", reason, c.Count(), c.Total, ranges)
-	if cs := c.ChunkSize(); cs > 0 {
-		// resend just the gaps: on the sender, same input plus these flags
-		msg += fmt.Sprintf("\n  resume:  qr-send <same files> -chunk %d -only %s", cs, ranges)
+	msg := fmt.Sprintf("%s — got %d/%d, missing %s", reason, c.Count(), c.Total, c.MissingRanges())
+	if rc := resumeCmd(c); rc != "" {
+		msg += "\n  resume:  " + rc
 	}
 	return fmt.Errorf("%s", msg)
+}
+
+// resumeCmd is the qr-send command line that fills the gaps: same input, the
+// original chunk size, and just the missing seqs.
+func resumeCmd(c *collector.Collector) string {
+	r, cs := c.MissingRanges(), c.ChunkSize()
+	if r == "" || cs == 0 {
+		return ""
+	}
+	return fmt.Sprintf("qr-send <same files> -chunk %d -only %s", cs, r)
 }
 
 func fail(msg string) {

@@ -3,6 +3,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"syscall"
@@ -53,4 +54,43 @@ func relaunchInTerminal() bool {
 		return false // exec failed
 	}
 	return false
+}
+
+// restartSelf launches a fresh, detached qr-recv with the same args. The
+// singleton lock makes it terminate this process on start.
+func restartSelf() {
+	self, err := os.Executable()
+	if err != nil {
+		self = "qr-recv"
+	}
+	cmd := exec.Command(self, os.Args[1:]...)
+	cmd.Env = os.Environ()
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	_ = cmd.Start()
+}
+
+// showText opens a small terminal window displaying text as selectable content
+// (holds open until the user closes it). Best effort.
+func showText(text string) {
+	for _, bin := range []string{"foot", "kitty", "alacritty", "wezterm", "ghostty", "xterm"} {
+		path, err := exec.LookPath(bin)
+		if err != nil {
+			continue
+		}
+		sh := fmt.Sprintf(`printf '%%s\n\n(select the line above, then close this window)\n' %q; read -r _ 2>/dev/null || sleep 600`, text)
+		var argv []string
+		switch bin {
+		case "foot":
+			argv = []string{bin, "--app-id=qr-clip", "sh", "-c", sh}
+		case "wezterm":
+			argv = []string{bin, "start", "--class", "qr-clip", "--", "sh", "-c", sh}
+		default:
+			argv = []string{bin, "-e", "sh", "-c", sh}
+		}
+		cmd := exec.Command(path, argv[1:]...)
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		if cmd.Start() == nil {
+			return
+		}
+	}
 }

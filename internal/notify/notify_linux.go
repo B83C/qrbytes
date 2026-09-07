@@ -9,8 +9,10 @@ import (
 )
 
 var (
-	busOnce sync.Once
-	busConn *dbus.Conn
+	busOnce  sync.Once
+	busConn  *dbus.Conn
+	hasActs  bool
+	capsOnce sync.Once
 )
 
 func bus() *dbus.Conn {
@@ -30,11 +32,30 @@ func obj() (dbus.BusObject, bool) {
 	return c.Object("org.freedesktop.Notifications", "/org/freedesktop/Notifications"), true
 }
 
+// actionsSupported reports whether the daemon advertises the "actions" cap.
+func actionsSupported() bool {
+	capsOnce.Do(func() {
+		o, ok := obj()
+		if !ok {
+			return
+		}
+		var caps []string
+		if o.Call("org.freedesktop.Notifications.GetCapabilities", 0).Store(&caps) != nil {
+			return
+		}
+		for _, c := range caps {
+			if c == "actions" {
+				hasActs = true
+				return
+			}
+		}
+	})
+	return hasActs
+}
+
 // show posts (replaces_id=id) or updates a notification and returns its id.
-// timeoutMS: 0 = the progress toast (stays up, refreshed by the caller);
-// >0 = the final toast (expires on its own). Normal urgency so no daemon pins
-// it open; only the final one is marked transient / history-skippable.
-func show(id uint32, summary, body string, urgent bool, timeoutMS int32) uint32 {
+// timeoutMS: 0 = progress toast (stays up); >0 = final toast (expires).
+func show(id uint32, summary, body string, timeoutMS int32, actions []Action) uint32 {
 	o, ok := obj()
 	if !ok {
 		return id
@@ -47,8 +68,16 @@ func show(id uint32, summary, body string, urgent bool, timeoutMS int32) uint32 
 	if timeoutMS > 0 {
 		hints["transient"] = dbus.MakeVariant(true)
 	}
+
+	var acts []string
+	if actionsSupported() {
+		for _, a := range actions {
+			acts = append(acts, a.Key, a.Label)
+		}
+	}
+
 	call := o.Call("org.freedesktop.Notifications.Notify", 0,
-		"qr-clip", id, "", summary, body, []string{}, hints, timeoutMS)
+		"qr-clip", id, "", summary, body, acts, hints, timeoutMS)
 	if call.Err != nil {
 		return id
 	}
@@ -65,35 +94,47 @@ func closeID(id uint32) {
 	}
 }
 
-// watchClosed subscribes once to the NotificationClosed signal and fires
-// p.markClosed() when the daemon reports p's *current* id was dismissed by the
-// user (reason 2). Best effort — silent if it can't subscribe.
-func watchClosed(p *Progress) {
+// watch subscribes once to NotificationClosed + ActionInvoked and drives
+// p.markClosed() / p.fireAction() for p's current id. Best effort.
+func watch(p *Progress) {
 	c := bus()
 	if c == nil {
 		return
 	}
-	if err := c.AddMatchSignal(
-		dbus.WithMatchObjectPath("/org/freedesktop/Notifications"),
-		dbus.WithMatchInterface("org.freedesktop.Notifications"),
-		dbus.WithMatchMember("NotificationClosed"),
-	); err != nil {
-		return
+	for _, member := range []string{"NotificationClosed", "ActionInvoked"} {
+		if err := c.AddMatchSignal(
+			dbus.WithMatchObjectPath("/org/freedesktop/Notifications"),
+			dbus.WithMatchInterface("org.freedesktop.Notifications"),
+			dbus.WithMatchMember(member),
+		); err != nil {
+			return
+		}
 	}
-	ch := make(chan *dbus.Signal, 8)
+	ch := make(chan *dbus.Signal, 16)
 	c.Signal(ch)
 	go func() {
 		for sig := range ch {
-			if sig.Name != "org.freedesktop.Notifications.NotificationClosed" || len(sig.Body) < 2 {
+			if len(sig.Body) < 1 {
 				continue
 			}
 			nid, _ := sig.Body[0].(uint32)
-			reason, _ := sig.Body[1].(uint32)
-			// 1 = expired, 2 = dismissed by user, 3 = CloseNotification (us).
-			// Only a user dismissal of the live toast means "stop".
-			if reason == 2 && nid != 0 && nid == p.currentID() {
-				p.markClosed()
-				return
+			if nid == 0 || nid != p.currentID() {
+				continue
+			}
+			switch sig.Name {
+			case "org.freedesktop.Notifications.ActionInvoked":
+				if len(sig.Body) >= 2 {
+					if key, _ := sig.Body[1].(string); key != "" {
+						p.fireAction(key)
+					}
+				}
+			case "org.freedesktop.Notifications.NotificationClosed":
+				if len(sig.Body) >= 2 {
+					if reason, _ := sig.Body[1].(uint32); reason == 2 {
+						p.markClosed()
+						return
+					}
+				}
 			}
 		}
 	}()
