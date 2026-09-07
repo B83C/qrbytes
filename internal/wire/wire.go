@@ -105,6 +105,9 @@ func NewStream(comp []byte, chunkSize, mode int) Stream {
 	return Stream{ID: StreamID(comp), Mode: mode, comp: comp, chunkSize: chunkSize}
 }
 
+// ChunkSize is the compressed bytes carried per data frame.
+func (s Stream) ChunkSize() int { return s.chunkSize }
+
 // NumChunks is how many data frames the stream needs.
 func (s Stream) NumChunks() int {
 	if len(s.comp) <= 0 {

@@ -79,8 +79,9 @@ data   : 'D' streamID seq totalChunks chunk[chunkSize]                   (fixed 
   grid **scales to fill the monitor** (the one under the mouse pointer on a
   multi-head desktop), cycles forever, and **re-shuffles the code layout each
   frame** so a decoder that missed a few last grab groups them differently
-  next time. `-scale N` overrides the auto size. Close it with `q` / `esc`,
-  the close button, or `Ctrl-C`; `-tui` forces the terminal renderer.
+  next time. Live keys `[`/`]` change the chunk size and `<`/`>` the QR
+  scale. Close it with `Q` / `esc`, the close button, or `Ctrl-C`; `-tui`
+  forces the terminal renderer.
 
 ### Progress
 
@@ -123,6 +124,9 @@ keypress. Off Linux there's no notification backend, so use a terminal / `-wrap`
 | timeout  | `-timeout` (240s) elapsed                            |
 | cycles   | sender's loop counter hit `-cycles` (8), still short |
 | give-up  | no new chunk for `-give-up` (25s, only after a full sender cycle)                    |
+
+An incomplete finish prints a `resume:` line with the missing seq ranges and
+the chunk size — see [Resuming a partial transfer](#resuming-a-partial-transfer).
 
 ## Platform notes
 
@@ -193,7 +197,9 @@ qr-send report.pdf notes.md ./assets     # 3 items -> one archive
 qr-send "$(cat secret)"                   # literal text -> clipboard
 ```
 
-Keys: `q`/`esc` quit · `space` pause · `+`/`-` speed · `r` restart cycle
+Keys (GUI + TUI): **`Q`** or `esc` quit · `space` pause · `+`/`-` speed ·
+`[`/`]` chunk size · `<`/`>` QR scale · `r` restart cycle. Lowercase `q` does
+nothing (so a stray keypress can't kill a long transfer).
 
 | flag | default | |
 |------|---------|--|
@@ -203,10 +209,25 @@ Keys: `q`/`esc` quit · `space` pause · `+`/`-` speed · `r` restart cycle
 | `-tui` | | force the terminal half-block view (default is a graphical window) |
 | `-scale N` | auto | window px per QR module — auto picks the largest at which the whole grid fits |
 | `-chunk N` | auto | compressed bytes per QR when splitting — auto grows with payload size (up to ~2.9 KB) so a big folder is hundreds of frames, not thousands |
+| `-only 3-9,42` | | resend just those data seqs — pair with `-chunk N` from `qr-recv`'s resume line |
 | `-delay D` | 1.2s | time each screen is shown (only when cycling) |
 | `-min-delay` / `-step` | 150ms | bounds for the `+`/`-` keys |
 | `-per N` / `-cols N` | auto | cap codes per screen / force column count |
 | `-float` | | relaunch in a zellij floating pane, terminal view (helix uses this) |
+
+### Resuming a partial transfer
+
+If a transfer is incomplete after a full cycle, `qr-recv` prints e.g.:
+
+```
+✗ got 179/184, missing 42,55-58,120
+  resume:  qr-send <same files> -chunk 256 -only 42,55-58,120
+```
+
+Rerun `qr-send` with the **same input** plus those two flags (the seq→byte
+mapping depends on the chunk size, so it must match). `qr-send` then cycles
+only those codes, so the receiver — which keeps what it already has — fills
+the gaps without replaying the whole stream.
 
 The graphical window is the default; it needs X or Xwayland — including a
 plain `ssh -X` / X11-forwarded `$DISPLAY`. If the X connection can't be

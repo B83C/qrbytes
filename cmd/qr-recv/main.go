@@ -390,20 +390,13 @@ func extract(c *collector.Collector, outDir string) error {
 }
 
 func incompleteErr(reason string, c *collector.Collector) error {
-	miss := c.Missing()
-	const show = 12
-	shown := miss
-	tail := ""
-	if len(miss) > show {
-		shown = miss[:show]
-		tail = fmt.Sprintf(" …+%d more", len(miss)-show)
+	ranges := c.MissingRanges()
+	msg := fmt.Sprintf("%s — got %d/%d, missing %s", reason, c.Count(), c.Total, ranges)
+	if cs := c.ChunkSize(); cs > 0 {
+		// resend just the gaps: on the sender, same input plus these flags
+		msg += fmt.Sprintf("\n  resume:  qr-send <same files> -chunk %d -only %s", cs, ranges)
 	}
-	strs := make([]string, len(shown))
-	for i, v := range shown {
-		strs[i] = fmt.Sprint(v)
-	}
-	return fmt.Errorf("%s — got %d/%d, missing: %s%s",
-		reason, c.Count(), c.Total, strings.Join(strs, " "), tail)
+	return fmt.Errorf("%s", msg)
 }
 
 func fail(msg string) {

@@ -14,7 +14,11 @@
 // A positional arg is treated as a path only if it exists on disk; otherwise
 // every arg is joined as literal text.
 //
-// Keys: q/esc quit · space pause · +/- speed · r restart cycle
+// Resume a partial transfer: qr-recv prints a "resume:" line with the missing
+// seq ranges and the chunk size — rerun with the SAME input plus
+// `-chunk N -only 3-9,42`.
+//
+// Keys: Q/esc quit · space pause · +/- speed · [ ] chunk · < > scale · r restart
 package main
 
 import (
@@ -47,6 +51,7 @@ func main() {
 	minDelay := flag.Duration("min-delay", 150*time.Millisecond, "floor for the +/- speed keys")
 	step := flag.Duration("step", 150*time.Millisecond, "+/- key increment")
 	chunk := flag.Int("chunk", wire.DefaultChunkSize, "compressed bytes per QR when the payload needs splitting")
+	only := flag.String("only", "", "resend just these data seqs (e.g. 3-9,42) from qr-recv's 'resume' line — needs the same input and -chunk")
 	tui := flag.Bool("tui", false, "force the terminal view instead of a graphical window")
 	scale := flag.Int("scale", 0, "gui: pixels per QR module (0 = auto, pick the largest that fits the whole payload)")
 	relaunchMode := flag.Int("_mode", 0, "")   // internal: payload mode for -float relaunch
@@ -106,6 +111,9 @@ func main() {
 			"-per", strconv.Itoa(*maxPer),
 			"-cols", strconv.Itoa(*fixedCols),
 		}
+		if *only != "" {
+			fwd = append(fwd, "-only", *only)
+		}
 		if err := relaunchFloating(raw, mode, fwd); err != nil {
 			die(err)
 		}
@@ -125,14 +133,42 @@ func main() {
 		cs = autoChunk(len(comp))
 	}
 
+	// -only: resend just the missing seqs. The seq→byte mapping depends on the
+	// chunk size, so it must match the original run — take -chunk verbatim.
+	var sel []int
+	if *only != "" {
+		if *chunk == wire.DefaultChunkSize {
+			die(fmt.Errorf("-only needs -chunk N matching the original run (see qr-recv's resume line)"))
+		}
+		cs = *chunk
+		var err error
+		sel, err = wire.ParseRanges(*only)
+		if err != nil {
+			die(fmt.Errorf("-only: %w", err))
+		}
+	}
+
 	m := model{
 		id: wire.StreamID(comp), origLen: len(raw), compLen: len(comp), src: src,
-		comp: comp, mode: mode,
+		comp: comp, mode: mode, sel: sel,
 		maxPer: *maxPer, fixedCols: *fixedCols, cols: 1, perData: 1,
 		delay: *delay, minDelay: *minDelay, step: *step, scale: *scale,
 	}
 	if err := m.rebuild(cs); err != nil {
 		die(err)
+	}
+	if sel != nil {
+		switch {
+		case m.whole != "":
+			fmt.Fprintln(os.Stderr, "qr-send: -only ignored — this payload is a single QR")
+			m.sel = nil
+		case m.sel == nil:
+			die(fmt.Errorf("-only: none of those seqs exist for this payload at -chunk %d "+
+				"(wrong file, or wrong -chunk)", cs))
+		default:
+			fmt.Fprintf(os.Stderr, "qr-send: resending %d seq(s) of stream %08x at chunk %d\n",
+				len(m.sel), m.id, cs)
+		}
 	}
 	if m.total > 400 {
 		fmt.Fprintf(os.Stderr, "qr-send: %s → %d QR frames (~%s compressed). "+
@@ -252,6 +288,7 @@ type model struct {
 	mode                    int
 	st                      wire.Stream
 	data                    []string
+	sel                     []int  // real data-seqs to cycle (nil = all 0..total-1)
 	whole                   string // non-empty: entire payload in one QR, no cycling
 	modules                 int    // QR width in modules (same for every frame)
 	maxPer, fixedCols       int    // 0 = auto
@@ -284,9 +321,39 @@ func (m *model) rebuild(chunkSize int) error {
 	for seq := 0; seq < m.total; seq++ {
 		m.data[seq] = st.Data(seq)
 	}
+	// keep only in-range selected seqs (a -only list from a stale run may name
+	// seqs that no longer exist at this chunk size)
+	if m.sel != nil {
+		keep := m.sel[:0]
+		for _, s := range m.sel {
+			if s >= 0 && s < m.total {
+				keep = append(keep, s)
+			}
+		}
+		m.sel = keep
+		if len(m.sel) == 0 {
+			m.sel = nil
+		}
+	}
 	n, err := qrterm.Modules(st.Header(m.origLen, 0))
 	m.modules = n
 	return err
+}
+
+// seqAt maps a data-page index (0-based, over the selection) to the real seq.
+func (m model) seqAt(i int) int {
+	if m.sel == nil {
+		return i
+	}
+	return m.sel[i]
+}
+
+// dataCount is how many data frames are in the cycle (selection or all).
+func (m model) dataCount() int {
+	if m.sel == nil {
+		return m.total
+	}
+	return len(m.sel)
 }
 
 func clampPer(per, maxPer, total int) int {
@@ -349,7 +416,7 @@ func (m *model) relayout() {
 		m.fit = 0
 		m.withHeaderCell = true
 		m.cols = cols
-		m.perData = clampPer(cells-1, m.maxPer, m.total) // one cell is the header
+		m.perData = clampPer(cells-1, m.maxPer, m.dataCount()) // one cell is the header
 	case qw <= m.w-1 && qh <= m.h-2:
 		// no room for the title/grid — show a single lone QR, no chrome
 		m.fit = 1
@@ -358,48 +425,52 @@ func (m *model) relayout() {
 	default:
 		m.fit = 2 // QR bigger than the whole terminal
 	}
-	if m.off >= m.total {
+	if m.off >= m.dataCount() {
 		m.off = 0
 	}
 }
 
-// screen returns the QR texts for the current page and the data-chunk range it
-// covers (first..last-1; first == -1 means "header only").
+// screen returns the QR texts for the current page and the data-page indices it
+// covers (first..last-1 over the selection; first == -1 means "header only").
 func (m model) screen() (texts []string, first, last int) {
 	if m.whole != "" {
 		return []string{m.whole}, 0, m.total
 	}
+	n := m.dataCount()
 	header := m.st.Header(m.origLen, m.cycle)
 	if m.withHeaderCell {
 		first = m.off
-		last = min(m.off+m.perData, m.total)
+		last = min(m.off+m.perData, n)
 		texts = append(texts, header)
-		texts = append(texts, m.data[first:last]...)
+		for i := first; i < last; i++ {
+			texts = append(texts, m.data[m.seqAt(i)])
+		}
 		return texts, first, last
 	}
-	// lone-QR mode: screen 0 is the header, screen k>0 is data[k-1]
+	// lone-QR mode: page 0 is the header, page k>0 is selection item k-1
 	if m.off == 0 {
 		return []string{header}, -1, -1
 	}
 	i := m.off - 1
-	return []string{m.data[i]}, i, i + 1
+	return []string{m.data[m.seqAt(i)]}, i, i + 1
 }
 
-// advance moves to the next screen, wrapping and counting cycles.
+// advance moves to the next page, wrapping and counting cycles.
 func (m *model) advance() {
 	if m.whole != "" {
 		return // one static frame
 	}
+	n := m.dataCount()
 	if m.withHeaderCell {
 		m.off += m.perData
-		if m.off >= m.total {
+		if m.off >= n {
 			m.off = 0
 			m.cycle++
 		}
 		return
 	}
 	m.off++
-	if m.off > m.total { // 0..total inclusive (0 = header)
+	if m.off > n { // 0..n inclusive (0 = header)
 		m.off = 0
 		m.cycle++
 	}
@@ -421,7 +492,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case tea.KeyMsg:
 		switch msg.String() {
-		case "q", "esc", "ctrl+c":
+		case "Q", "esc", "ctrl+c":
 			return m, tea.Quit
 		case " ":
 			m.paused = !m.paused
@@ -482,7 +553,7 @@ func (m model) View() string {
 		return truncate(qr, m.h) // lone QR, no chrome
 	}
 
-	label := fmt.Sprintf("chunks %d–%d", first, last-1)
+	label := fmt.Sprintf("seq %d–%d", m.seqAt(first), m.seqAt(max(first, last-1)))
 	if first < 0 {
 		label = "header"
 	}
@@ -490,8 +561,11 @@ func (m model) View() string {
 	if m.paused {
 		status = " [PAUSED]"
 	}
-	head := titleStyle.Render(fmt.Sprintf("qr-clip %08x  %s/%d  %s  c%d%s",
-		m.id, label, m.total, m.delay, m.cycle, status))
+	if m.sel != nil {
+		status += fmt.Sprintf(" resend×%d", len(m.sel))
+	}
+	head := titleStyle.Render(fmt.Sprintf("qr-clip %08x  %s/%d  chunk %d  %s  c%d%s",
+		m.id, label, m.total, m.st.ChunkSize(), m.delay, m.cycle, status))
 	return truncate(head+"\n\n"+qr, m.h)
 }
 

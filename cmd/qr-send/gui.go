@@ -35,8 +35,17 @@ func runGUI(m model) error {
 
 	// Rechunk so the whole payload fits one screen with big, area-efficient
 	// codes: aim for a modest cell count, then let a decent scale fit them.
+	// With a -only selection the chunk size is fixed (the seqs are tied to it),
+	// so don't rechunk — just pick a scale that fits.
 	scale := m.scale
-	if m.whole == "" {
+	if m.whole == "" && m.sel != nil {
+		if scale <= 0 {
+			scale = fitScale(m.modules, aw, ah)
+			if scale > 12 {
+				scale = 12
+			}
+		}
+	} else if m.whole == "" {
 		scale = fitDense(&m, aw, ah, scale)
 	} else if scale <= 0 {
 		// One QR: big, but not edge-to-edge — an over-large code with fat
@@ -51,6 +60,7 @@ func runGUI(m model) error {
 		}
 	}
 
+	allFit := false
 	layout := func() {
 		m.withHeaderCell = m.whole == ""
 		if m.whole != "" {
@@ -62,14 +72,13 @@ func runGUI(m model) error {
 			cols = m.fixedCols
 		}
 		m.cols = cols
-		m.perData = clampPer(cols*rows-1, m.maxPer, m.total)
-		if m.off >= m.total {
+		m.perData = clampPer(cols*rows-1, m.maxPer, m.dataCount())
+		if m.off >= m.dataCount() {
 			m.off = 0
 		}
+		allFit = m.perData >= m.dataCount()
 	}
 	layout()
-
-	allFit := m.whole == "" && m.perData >= m.total
 
 	redraw := func() {
 		texts, first, last := m.screen()
@@ -87,10 +96,15 @@ func runGUI(m model) error {
 		}
 		status := fmt.Sprintf("qr-clip  %08x", m.id)
 		if m.whole == "" {
-			status += fmt.Sprintf("   chunks %d-%d / %d   cycle %d   %v/frame   [q]uit [space]pause [+/-]speed",
-				first, last-1, m.total, m.cycle, m.delay.Round(time.Millisecond))
+			seqLo, seqHi := m.seqAt(first), m.seqAt(max(first, last-1))
+			sub := ""
+			if m.sel != nil {
+				sub = fmt.Sprintf(" (resend %d)", len(m.sel))
+			}
+			status += fmt.Sprintf("   seq %d-%d / %d%s   cycle %d   %v/frame   chunk %d  scale %d   [Q]uit [space]pause [+/-]speed [ ][ ]chunk [<>]scale",
+				seqLo, seqHi, m.total, sub, m.cycle, m.delay.Round(time.Millisecond), m.st.ChunkSize(), scale)
 		} else {
-			status += "   whole payload — one screenshot   [q]uit"
+			status += "   whole payload — one screenshot   [Q]uit"
 		}
 		// small per-frame jitter helps gozxing pick up codes it missed
 		jx, jy := (m.cycle*7)%9, (m.cycle*5)%7
@@ -134,7 +148,7 @@ func runGUI(m model) error {
 				win.Repaint()
 			case xwin.Key:
 				switch e.Rune {
-				case 'q', 'Q', 0x1b:
+				case 'Q', 0x1b:
 					return nil
 				case ' ':
 					paused = !paused
@@ -149,6 +163,38 @@ func runGUI(m model) error {
 				case 'r', 'R':
 					m.off, m.cycle = 0, 0
 					redraw()
+				case '[', ']': // chunk size ∓ (not while resuming a fixed selection)
+					if m.whole == "" && m.sel == nil {
+						cs := m.st.ChunkSize()
+						if e.Rune == '[' {
+							cs -= 128
+						} else {
+							cs += 128
+						}
+						if cs < 64 {
+							cs = 64
+						}
+						if cs > wire.WholeMax {
+							cs = wire.WholeMax
+						}
+						m.off, m.cycle = 0, 0
+						if m.rebuild(cs) == nil {
+							layout()
+							redraw()
+						}
+					}
+				case '<', ',': // scale down
+					if scale > 2 {
+						scale--
+						layout()
+						redraw()
+					}
+				case '>', '.': // scale up
+					if m.modules*(scale+1) <= aw && m.modules*(scale+1) <= ah {
+						scale++
+						layout()
+						redraw()
+					}
 				}
 			}
 		case <-tick.C:
@@ -211,7 +257,7 @@ func fitDense(m *model, aw, ah, forceScale int) int {
 				continue
 			}
 			cols, rows := qrterm.GridFitPx(m.modules, s, aw, ah)
-			if cols*rows >= m.total+1 {
+			if cols*rows >= m.dataCount()+1 {
 				lo = cs // fits — try bigger chunks (fewer codes)
 			} else {
 				hi = cs - 1
@@ -219,7 +265,7 @@ func fitDense(m *model, aw, ah, forceScale int) int {
 		}
 		m.rebuild(lo)
 		cols, rows := qrterm.GridFitPx(m.modules, s, aw, ah)
-		if m.modules*s <= aw && m.modules*s <= ah && cols*rows >= m.total+1 {
+		if m.modules*s <= aw && m.modules*s <= ah && cols*rows >= m.dataCount()+1 {
 			return s // largest scale that fits everything on one screen
 		}
 	}
@@ -247,7 +293,7 @@ func fitDense(m *model, aw, ah, forceScale int) int {
 		if per < 1 || m.modules*s > aw || m.modules*s > ah {
 			continue
 		}
-		screens := (m.total + per - 1) / per
+		screens := (m.dataCount() + per - 1) / per
 		if screens < bestScreens {
 			bestChunk, bestScale, bestScreens = lo, s, screens
 		}

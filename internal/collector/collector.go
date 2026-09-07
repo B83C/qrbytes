@@ -27,6 +27,7 @@ type Collector struct {
 
 	locked     bool
 	haveHeader bool
+	chunkSize  int // bytes per data frame, learned from the first data frame
 	chunks     map[int][]byte
 	whole      []byte // set when a single-frame 'W' payload arrives
 }
@@ -99,6 +100,9 @@ func (c *Collector) Offer(f wire.Frame) bool {
 		if _, ok := c.chunks[d.Seq]; ok {
 			return false
 		}
+		if c.chunkSize == 0 {
+			c.chunkSize = len(d.Chunk)
+		}
 		buf := make([]byte, len(d.Chunk))
 		copy(buf, d.Chunk)
 		c.chunks[d.Seq] = buf
@@ -129,6 +133,12 @@ func (c *Collector) Missing() []int {
 	_, miss := wire.Reassemble(c.chunks, c.Total)
 	return miss
 }
+
+// ChunkSize is the data-frame size the sender used (0 until a data frame lands).
+func (c *Collector) ChunkSize() int { return c.chunkSize }
+
+// MissingRanges is Missing() as a compact "3-6,42,55-56" string.
+func (c *Collector) MissingRanges() string { return wire.FormatRanges(c.Missing()) }
 
 // Payload reassembles and decompresses the stream. It errors unless Complete.
 func (c *Collector) Payload() ([]byte, error) {
