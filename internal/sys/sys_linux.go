@@ -44,15 +44,16 @@ func Paste() ([]byte, error) {
 		}
 		return out
 	}
-	sources := [][]byte{
-		try("wl-paste", "--no-newline"),
-		try("xclip", "-selection", "clipboard", "-o"),
-		try("xsel", "--clipboard", "--output"),
-		try("wl-paste", "--primary", "--no-newline"),
-		try("xclip", "-selection", "primary", "-o"),
-		try("xsel", "--primary", "--output"),
+	sources := []func() []byte{
+		func() []byte { return try("wl-paste", "--no-newline") },
+		func() []byte { return try("xclip", "-selection", "clipboard", "-o") },
+		func() []byte { return try("xsel", "--clipboard", "--output") },
+		func() []byte { return try("wl-paste", "--primary", "--no-newline") },
+		func() []byte { return try("xclip", "-selection", "primary", "-o") },
+		func() []byte { return try("xsel", "--primary", "--output") },
 	}
-	for _, b := range sources {
+	for _, source := range sources {
+		b := source()
 		if len(bytes.TrimSpace(b)) > 0 {
 			return b, nil
 		}

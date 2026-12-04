@@ -22,7 +22,6 @@ import (
 	"context"
 	"flag"
 	"fmt"
-	"image"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -57,7 +56,7 @@ func main() {
 	var outCSV string
 	flag.DurationVar(&o.noqr, "noqr", envDur("QR_NOQR", 12*time.Second), "give up this fast if no QR is on screen at all")
 	flag.DurationVar(&o.timeout, "timeout", envDur("QR_TIMEOUT", 240*time.Second), "hard cap once a stream is being received")
-	flag.DurationVar(&o.interval, "interval", envDur("QR_INTERVAL", 150*time.Millisecond), "screen-grab period")
+	flag.DurationVar(&o.interval, "interval", envDur("QR_INTERVAL", 80*time.Millisecond), "screen-grab period")
 	flag.DurationVar(&o.give, "give-up", envDur("QR_GIVEUP", 25*time.Second), "fail if no new chunk arrives for this long")
 	flag.DurationVar(&o.hold, "hold", envDur("QR_HOLD", 3*time.Second), "keep the status window up this long after finishing")
 	flag.IntVar(&o.cycles, "cycles", envInt("QR_MAX_CYCLES", 8), "fail once the sender has looped this many times with chunks still missing")
@@ -66,13 +65,29 @@ func main() {
 	flag.BoolVar(&wrap, "wrap", false, "re-exec in a small terminal for the full status view (default: a transient notification)")
 	flag.BoolVar(&barFlag, "bar", false, "also draw a thin progress line at the top of the screen (X11; some compositors mismanage it)")
 	flag.BoolVar(&nowrap, "nowrap", false, "deprecated no-op (headless notification is the default)")
+	probe := flag.Bool("probe", false, "measure the link: read the pattern from qr-send -probe and report")
+	setup := flag.Bool("setup", false, "Windows: open the window that sets the global hotkey (also what double-clicking qr-recv.exe does)")
+	daemon := flag.Bool("_hotkey", false, "") // internal: the Windows hotkey listener
+	flag.Bool("scan", false, "just scan (what the Windows hotkey runs)")
 	flag.Parse()
+	if platformStart(*setup, *daemon) {
+		return
+	}
 	if outCSV != "" {
 		o.outputs = strings.Split(outCSV, ",")
 	}
 
 	if err := screencap.Available(); err != nil {
 		fail(err.Error())
+	}
+
+	if *probe {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		if err := runProbe(ctx, o.outputs); err != nil {
+			fail(err.Error())
+		}
+		return
 	}
 
 	// Only one qr-recv at a time: a fresh press of the keybind ends the stale
@@ -108,43 +123,15 @@ func run(ctx context.Context, o opts) error {
 	}
 	logf("screenshotting outputs: %v", outputs)
 
-	// Grabber goroutine: keep the freshest screenshot available so decode (CPU)
-	// and capture (I/O) overlap. Each monitor is grabbed separately so small QR
-	// codes aren't lost in one huge merged image.
-	frames := make(chan image.Image, 1)
-	go func() {
-		defer close(frames)
-		for {
-			for _, out := range outputs {
-				if ctx.Err() != nil {
-					return
-				}
-				img, err := screencap.Grab(ctx, out)
-				if err != nil {
-					if ctx.Err() != nil {
-						return
-					}
-					logf("grab %q: %v", out, err)
-					continue
-				}
-				select { // discard a stale unconsumed frame
-				case <-frames:
-				default:
-				}
-				select {
-				case frames <- img:
-				case <-ctx.Done():
-					return
-				}
-			}
-			time.Sleep(o.interval)
-		}
-	}()
+	// capture and decode run apart from this loop, decode across several cores
+	pipe := startPipeline(ctx, outputs, o.interval, screencap.Grab, qrterm.NewTracker().Decode)
 
 	c := collector.New()
 	start := time.Now()
 	lastProgress := time.Now()
-	misses := 0
+	var firstAt time.Time // first chunk of this run
+	var pc pace
+	resumed := 0 // chunks restored from an earlier run
 	loggedStream := false
 
 	// Resume across restarts: when a stream is latched, merge whatever we saved
@@ -154,6 +141,7 @@ func run(ctx context.Context, o opts) error {
 		collector.PruneState(stateDir, 14*24*time.Hour)
 		c.OnLock(func(id uint32) {
 			if n := collector.LoadInto(c, stateDir, id); n > 0 {
+				resumed = n
 				logf("resumed — %d chunks from a previous run", n)
 			}
 		})
@@ -194,14 +182,7 @@ func run(ctx context.Context, o opts) error {
 			return
 		}
 		lastNote = time.Now()
-		acts := []notify.Action{{Key: "retry", Label: "Retry"}}
-		// once the sender has looped and gaps remain, offer the resume actions
-		// mid-flight — no need to wait for the transfer to give up.
-		if c.HaveHeader() && c.CyclesSeen >= 1 && len(c.Missing()) > 0 {
-			acts = append(acts,
-				notify.Action{Key: "copy", Label: "Copy ranges"},
-				notify.Action{Key: "show", Label: "Show"})
-		}
+		acts := receivingActions(c)
 		body := noteBody(c)
 		if actedMsg != "" && time.Since(actedAt) < 6*time.Second {
 			body = actedMsg + "\n" + body
@@ -235,14 +216,19 @@ func run(ctx context.Context, o opts) error {
 			}
 		}()
 	}
-	handleActions := func() {
+	handleActions := func() bool {
 		for {
 			select {
 			case key := <-actionCh:
 				switch key {
+				case "stop":
+					return true
 				case "copy":
-					sys.Copy([]byte(c.MissingRanges()))
-					actedMsg = "✓ ranges copied — still receiving"
+					if err := sys.Copy([]byte(c.MissingRanges())); err != nil {
+						actedMsg = "Clipboard write failed: " + err.Error()
+					} else {
+						actedMsg = "✓ ranges copied — still receiving"
+					}
 				case "show":
 					showText(resumeCmd(c))
 					actedMsg = "✓ opened resume command — still receiving"
@@ -250,7 +236,7 @@ func run(ctx context.Context, o opts) error {
 				actedAt = time.Now()
 				note(true) // the click closed the toast — bring it back, updated
 			default:
-				return
+				return false
 			}
 		}
 	}
@@ -259,11 +245,19 @@ func run(ctx context.Context, o opts) error {
 	// filled in once the header says it's an archive
 
 	for {
-		handleActions() // service Copy ranges / Show from the toast
+		if handleActions() {
+			if c.Locked() {
+				return done(ctx, ui, bar, prog, actionCh, o.hold, c, stateDir, stateErr, start, extractTo, incompleteErr("stopped", c))
+			}
+			if prog != nil {
+				prog.Close()
+			}
+			return fmt.Errorf("stopped")
+		}
 
 		elapsed := time.Since(start)
 		if !c.Locked() && elapsed >= o.noqr {
-			return done(ctx, ui, bar, prog, actionCh, o.hold, c, start, extractTo,
+			return done(ctx, ui, bar, prog, actionCh, o.hold, c, stateDir, stateErr, start, extractTo,
 				fmt.Errorf("no QR code detected on screen (%s)", o.noqr))
 		}
 		// A big multi-hundred-frame stream legitimately takes many minutes;
@@ -277,13 +271,17 @@ func run(ctx context.Context, o opts) error {
 		}
 		if elapsed >= hardCap {
 			if c.Locked() {
-				return done(ctx, ui, bar, prog, actionCh, o.hold, c, start, extractTo, incompleteErr("timeout after "+hardCap.String(), c))
+				return done(ctx, ui, bar, prog, actionCh, o.hold, c, stateDir, stateErr, start, extractTo, incompleteErr("timeout after "+hardCap.String(), c))
 			}
-			return done(ctx, ui, bar, prog, actionCh, o.hold, c, start, extractTo,
+			return done(ctx, ui, bar, prog, actionCh, o.hold, c, stateDir, stateErr, start, extractTo,
 				fmt.Errorf("no QR code detected on screen (%s)", hardCap))
 		}
 
-		var img image.Image
+		// nothing new for a moment -> mix in resampled passes (fixes codes
+		// mangled by non-integer remote-desktop scaling)
+		pipe.stuck.Store(time.Since(lastProgress) > 600*time.Millisecond)
+
+		var res decoded
 		select {
 		case <-ctx.Done():
 			if prog != nil {
@@ -293,19 +291,22 @@ func run(ctx context.Context, o opts) error {
 		case key := <-actionCh: // an action clicked — handle it now, don't wait for a grab
 			actionCh <- key // put it back for handleActions at the loop top
 			continue
-		case img = <-frames:
-			if img == nil {
+		case r, ok := <-pipe.results:
+			if !ok {
 				return fmt.Errorf("screenshot backend stopped")
 			}
+			res = r
 		}
 
-		// fast pass; only pay for TRY_HARDER once we're clearly stuck
-		hard := misses > 8
 		got := 0
-		for _, text := range qrterm.DecodeAll(img, hard) {
+		for _, text := range res.texts {
 			f, err := wire.Decode(text)
 			if err != nil {
 				continue
+			}
+			pipe.hit(res.output)
+			if f.H == nil {
+				pc.saw(text)
 			}
 			if c.Offer(f) {
 				got++
@@ -332,35 +333,55 @@ func run(ctx context.Context, o opts) error {
 		}
 
 		if c.Complete() {
-			return done(ctx, ui, bar, prog, actionCh, o.hold, c, start, extractTo, extract(c, o.outDir))
+			// time from the first chunk; a transfer too quick for that to mean
+			// anything is timed from the start of scanning
+			took := time.Since(firstAt)
+			if firstAt.IsZero() || took < time.Second {
+				took = time.Since(start)
+			}
+			speed = speedSummary(c.OrigLen, c.CompLen, float64(max(c.Total-resumed, 0))/float64(max(c.Total, 1)), took)
+			if h := pc.hint(); h != "" {
+				speed += "\n" + h
+			}
+			logf("average %s", speed)
+			return done(ctx, ui, bar, prog, actionCh, o.hold, c, stateDir, stateErr, start, extractTo, extract(c, o.outDir))
 		}
 
 		if got > 0 {
-			misses = 0
 			lastProgress = time.Now()
-		} else {
-			misses++
+			if firstAt.IsZero() {
+				firstAt = lastProgress
+			}
 		}
 		if c.Locked() {
 			// only bail once the sender has looped past us at least once and
 			// then stalled — the grid decoder misses a few codes per grab, so
 			// give the cycle a chance to bring the stragglers around.
 			if c.HaveHeader() && c.CyclesSeen >= o.cycles {
-				return done(ctx, ui, bar, prog, actionCh, o.hold, c, start, extractTo, incompleteErr(fmt.Sprintf(
+				return done(ctx, ui, bar, prog, actionCh, o.hold, c, stateDir, stateErr, start, extractTo, incompleteErr(fmt.Sprintf(
 					"sender looped %d× and %d/%d chunks still missing", c.CyclesSeen, c.Total-c.Count(), c.Total), c))
 			}
 			if c.CyclesSeen >= 1 && time.Since(lastProgress) >= o.give {
-				return done(ctx, ui, bar, prog, actionCh, o.hold, c, start, extractTo,
+				return done(ctx, ui, bar, prog, actionCh, o.hold, c, stateDir, stateErr, start, extractTo,
 					incompleteErr(fmt.Sprintf("stalled — no new chunk for %s after a full cycle", o.give), c))
 			}
 		}
 	}
 }
 
+// receivingActions offers stopping immediately and copying ranges as soon as the header is known.
+func receivingActions(c *collector.Collector) []notify.Action {
+	actions := []notify.Action{{Key: "stop", Label: "Stop"}, {Key: "retry", Label: "Retry"}}
+	if c.HaveHeader() && len(c.Missing()) > 0 {
+		actions = append(actions, notify.Action{Key: "copy", Label: "Copy ranges"}, notify.Action{Key: "show", Label: "Show"})
+	}
+	return actions
+}
+
 // done posts the final status (terminal line, progress line, notification) and
 // returns err (nil = success). The notification is transient — it expires on
 // its own; the caller closes the progress line via its deferred Close.
-func done(ctx context.Context, ui bool, bar *xwin.Bar, prog *notify.Progress, actionCh <-chan string, hold time.Duration, c *collector.Collector, start time.Time, extractTo string, err error) error {
+func done(ctx context.Context, ui bool, bar *xwin.Bar, prog *notify.Progress, actionCh <-chan string, hold time.Duration, c *collector.Collector, stateDir string, stateErr error, start time.Time, extractTo string, err error) error {
 	if bar != nil {
 		if err == nil {
 			bar.Set(1, 0) // all green
@@ -373,9 +394,9 @@ func done(ctx context.Context, ui bool, bar *xwin.Bar, prog *notify.Progress, ac
 	if prog != nil {
 		switch {
 		case err == nil && c.Mode == wire.ModeArchive:
-			prog.Done("qr-clip ✓ received", extractSummary(c, extractTo), retry)
+			prog.Done("qr-clip ✓ received", extractSummary(c, extractTo)+"\n"+speed, retry)
 		case err == nil:
-			prog.Done("qr-clip ✓ received", fmt.Sprintf("%d bytes on the clipboard", c.OrigLen), retry)
+			prog.Done("qr-clip ✓ received", fmt.Sprintf("%d bytes on the clipboard\n%s", c.OrigLen, speed), retry)
 		case !c.Locked():
 			prog.Close() // never saw a QR — no toast about it
 		default:
@@ -385,16 +406,21 @@ func done(ctx context.Context, ui bool, bar *xwin.Bar, prog *notify.Progress, ac
 			if r := c.MissingRanges(); r != "" {
 				body = fmt.Sprintf("missing %s  (chunk %d)", r, c.ChunkSize())
 			}
-			prog.Done("qr-clip ✗ incomplete", body, retry,
-				notify.Action{Key: "copy", Label: "Copy ranges"},
-				notify.Action{Key: "show", Label: "Show"})
+			actions := []notify.Action{retry}
+			if stateErr == nil {
+				actions = append(actions, notify.Action{Key: "clear", Label: "Clear state"})
+			}
+			if c.MissingRanges() != "" {
+				actions = append(actions, notify.Action{Key: "copy", Label: "Copy ranges"}, notify.Action{Key: "show", Label: "Show"})
+			}
+			prog.Done("qr-clip ✗ incomplete", body, actions...)
 			linger = 20 * time.Second
 		}
 	}
 
 	if ui {
 		drawStatus(c, start, extractTo)
-		msg := "\x1b[32m✓ done\x1b[0m"
+		msg := "\x1b[32m✓ done\x1b[0m  " + speed
 		if err != nil {
 			msg = "\x1b[31m✗ " + err.Error() + "\x1b[0m"
 		}
@@ -414,7 +440,13 @@ func done(ctx context.Context, ui bool, bar *xwin.Bar, prog *notify.Progress, ac
 		// wait. (retry/dismiss are handled by the action goroutine.)
 		repost := func(did string) {
 			re := []notify.Action{retry}
-			title, body := "qr-clip ✓ received", "done"
+			title, body := "qr-clip ✓ received", speed
+			if err != nil {
+				title, body = "qr-clip ✗ incomplete", err.Error()
+				if stateErr == nil {
+					re = append(re, notify.Action{Key: "clear", Label: "Clear state"})
+				}
+			}
 			if c.MissingRanges() != "" {
 				re = append(re,
 					notify.Action{Key: "copy", Label: "Copy ranges"},
@@ -423,7 +455,7 @@ func done(ctx context.Context, ui bool, bar *xwin.Bar, prog *notify.Progress, ac
 				body = fmt.Sprintf("missing %s  (chunk %d)", c.MissingRanges(), c.ChunkSize())
 			}
 			if did != "" {
-				body = "✓ " + did + "\n" + body
+				body = did + "\n" + body
 			}
 			prog.Done(title, body, re...)
 		}
@@ -437,9 +469,19 @@ func done(ctx context.Context, ui bool, bar *xwin.Bar, prog *notify.Progress, ac
 				return err
 			case key := <-actionCh:
 				switch key {
+				case "clear":
+					if clearErr := c.ClearSavedState(stateDir); clearErr != nil {
+						repost("could not clear state: " + clearErr.Error())
+					} else {
+						prog.Close()
+						return err
+					}
 				case "copy":
-					sys.Copy([]byte(c.MissingRanges()))
-					repost("ranges copied")
+					if copyErr := sys.Copy([]byte(c.MissingRanges())); copyErr != nil {
+						repost("clipboard write failed: " + copyErr.Error())
+					} else {
+						repost("ranges copied")
+					}
 				case "show":
 					showText(resumeCmd(c))
 					repost("opened resume command")
@@ -452,6 +494,8 @@ func done(ctx context.Context, ui bool, bar *xwin.Bar, prog *notify.Progress, ac
 }
 
 var extractedN int // files written by the last extract()
+
+var speed string // average rate, set once a transfer completes
 
 // extractSummary describes a finished archive extraction for the toast.
 func extractSummary(c *collector.Collector, extractTo string) string {

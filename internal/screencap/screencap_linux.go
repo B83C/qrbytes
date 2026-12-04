@@ -11,9 +11,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"image"
-	"image/color"
 	"image/png"
-	"io"
 	"os/exec"
 	"strconv"
 	"time"
@@ -89,7 +87,8 @@ func Grab(ctx context.Context, output string) (image.Image, error) {
 
 // decodeP6 parses a binary PPM (P6) stream.
 func decodeP6(b []byte) (image.Image, error) {
-	r := bufio.NewReader(bytes.NewReader(b))
+	src := bytes.NewReader(b)
+	r := bufio.NewReader(src)
 	magic, err := readToken(r)
 	if err != nil || magic != "P6" {
 		return nil, fmt.Errorf("not P6")
@@ -112,15 +111,14 @@ func decodeP6(b []byte) (image.Image, error) {
 	if _, err := r.ReadByte(); err != nil { // single whitespace after header
 		return nil, err
 	}
+	// convert straight from b: per-pixel calls cost more than the grab itself
+	pix := b[len(b)-src.Len()-r.Buffered():]
+	if w <= 0 || h <= 0 || w > len(pix)/3/h {
+		return nil, fmt.Errorf("truncated P6")
+	}
 	img := image.NewRGBA(image.Rect(0, 0, w, h))
-	row := make([]byte, w*3)
-	for y := 0; y < h; y++ {
-		if _, err := io.ReadFull(r, row); err != nil {
-			return nil, err
-		}
-		for x := 0; x < w; x++ {
-			img.SetRGBA(x, y, color.RGBA{row[x*3], row[x*3+1], row[x*3+2], 255})
-		}
+	for i, o := 0, 0; o < len(img.Pix); i, o = i+3, o+4 {
+		img.Pix[o], img.Pix[o+1], img.Pix[o+2], img.Pix[o+3] = pix[i], pix[i+1], pix[i+2], 255
 	}
 	return img, nil
 }

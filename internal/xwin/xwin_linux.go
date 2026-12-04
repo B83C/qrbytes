@@ -248,9 +248,15 @@ func (w *Window) paint(img *image.RGBA) {
 		}
 	}
 
-	// clear then paint (so a smaller frame doesn't leave stale pixels)
-	xproto.PolyFillRectangle(w.c, xproto.Drawable(w.win), w.whiteGC(),
-		[]xproto.Rectangle{{X: 0, Y: 0, Width: uint16(ww), Height: uint16(wh)}})
+	// clear only the margins (so a smaller frame leaves no stale pixels).
+	// Clearing under the image would flash white, which a remote desktop can
+	// capture and send mid-frame.
+	xproto.PolyFillRectangle(w.c, xproto.Drawable(w.win), w.whiteGC(), []xproto.Rectangle{
+		{X: 0, Y: 0, Width: uint16(ww), Height: uint16(oy)},
+		{X: 0, Y: int16(oy + ih), Width: uint16(ww), Height: uint16(wh - oy - ih)},
+		{X: 0, Y: int16(oy), Width: uint16(ox), Height: uint16(ih)},
+		{X: int16(ox + iw), Y: int16(oy), Width: uint16(ww - ox - iw), Height: uint16(ih)},
+	})
 
 	rowBytes := iw * 4
 	rowsPerReq := (w.maxReq - 28) / rowBytes

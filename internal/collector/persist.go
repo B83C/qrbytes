@@ -8,7 +8,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"runtime"
 	"time"
 )
 
@@ -21,26 +20,10 @@ import (
 //	repeated: uint32 seq, uint32 len, len bytes
 const stateMagic = "QRC1"
 
-// StateDir returns the directory qr-clip keeps partial-transfer state in,
-// creating it: $XDG_STATE_HOME (or ~/.local/state) on unix, %LOCALAPPDATA%
-// (or ~/AppData/Local) on Windows.
+// StateDir returns the per-user temporary directory for partial-transfer state.
+// The operating system may remove its contents during temporary-file cleanup.
 func StateDir() (string, error) {
-	base := os.Getenv("XDG_STATE_HOME")
-	if base == "" && runtime.GOOS == "windows" {
-		base = os.Getenv("LOCALAPPDATA")
-	}
-	if base == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return "", err
-		}
-		if runtime.GOOS == "windows" {
-			base = filepath.Join(home, "AppData", "Local")
-		} else {
-			base = filepath.Join(home, ".local", "state")
-		}
-	}
-	dir := filepath.Join(base, "qr-clip")
+	dir := filepath.Join(os.TempDir(), fmt.Sprintf("qr-clip-%d", os.Getuid()))
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
@@ -100,6 +83,17 @@ func (c *Collector) Save(dir string) error {
 		return err
 	}
 	return os.Rename(tmp, statePath(dir, c.StreamID))
+}
+
+// ClearSavedState removes this stream's saved progress and prevents it from being saved again.
+func (c *Collector) ClearSavedState(dir string) error {
+	if err := os.Remove(statePath(dir, c.StreamID)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	c.haveHeader = false
+	c.chunks = make(map[int][]byte)
+	clear(c.solvers)
+	return nil
 }
 
 // LoadInto merges any saved chunks for the just-latched stream into c. It only
