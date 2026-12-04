@@ -5,9 +5,8 @@
 #   ./install.sh sender     # just qr-send   (the machine that shows QR codes)
 #   ./install.sh receiver   # just qr-recv   (the machine that screenshots them)
 #
-# Prebuilt static binaries for amd64 and arm64 ship in dist/, so a plain clone
-# installs with no toolchain and no internet. If a prebuilt for this arch is
-# missing but `go` is available, it builds from source instead.
+# Build from source when Go is available, so local changes are installed.
+# Otherwise use the prebuilt static binaries in dist/.
 #
 # Env: PREFIX (install prefix, default ~/.local) · QR_ARCH (override arch pick)
 set -euo pipefail
@@ -28,12 +27,12 @@ install_one() {
   prebuilt="$HERE/dist/$name.linux-$ARCH"
   mkdir -p "$BINDIR"
 
-  if [ -x "$prebuilt" ]; then
-    install -m755 "$prebuilt" "$out"
-    echo "[+] $out   (prebuilt $ARCH)"
-  elif command -v go >/dev/null 2>&1; then
+  if command -v go >/dev/null 2>&1 && [ -f "$HERE/go.mod" ]; then
     ( cd "$HERE" && CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o "$out" "./cmd/$name" )
     echo "[+] $out   (built from source)"
+  elif [ -x "$prebuilt" ]; then
+    install -m755 "$prebuilt" "$out"
+    echo "[+] $out   (prebuilt $ARCH)"
   else
     echo "[x] no dist/$name.linux-$ARCH here and no go toolchain to build one." >&2
     echo "    on a machine with go:  make dist   then copy the dist/ folder over." >&2
@@ -55,10 +54,30 @@ check_receiver_deps() {
   command -v dms >/dev/null 2>&1 || echo "[!] dms not found — notifications will be skipped (optional)"
 }
 
+# a launcher that files can be dropped onto (file managers, docks)
+desktop_entry() {
+  dir="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+  mkdir -p "$dir"
+  cat > "$dir/qr-send.desktop" <<EOF2
+[Desktop Entry]
+Type=Application
+Name=qr-clip send
+Comment=Show files as QR codes for qr-recv
+Exec=$BINDIR/qr-send %F
+Terminal=false
+Categories=Utility;
+EOF2
+  echo "[+] $dir/qr-send.desktop   (drop files on it to send)"
+}
+
+check_sender_deps() {
+  command -v zenity >/dev/null 2>&1 || echo "[!] install zenity for the graphical range input dialog"
+}
+
 case "${1:-both}" in
-  sender)   install_one qr-send ;;
+  sender)   install_one qr-send; desktop_entry; check_sender_deps ;;
   receiver) install_one qr-recv; check_receiver_deps ;;
-  both)     install_one qr-send; install_one qr-recv; check_receiver_deps ;;
+  both)     install_one qr-send; desktop_entry; check_sender_deps; install_one qr-recv; check_receiver_deps ;;
   -h|--help) sed -n '2,13p' "$0"; exit 0 ;;
   *) echo "usage: $0 [sender|receiver|both]" >&2; exit 1 ;;
 esac

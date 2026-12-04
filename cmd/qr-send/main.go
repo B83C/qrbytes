@@ -7,7 +7,8 @@
 //	qr-send -                    read stdin -> clipboard text
 //	qr-send "some text"          use the args -> clipboard text
 //	echo hi | qr-send            read stdin -> clipboard text
-//	qr-send                      read the wl-paste clipboard
+//	qr-send                      read the clipboard (Windows double-click: a
+//	                             window you drop files and folders onto)
 //	qr-send -float               (inside zellij) read input, relaunch floating
 //	                             — for helix `:pipe-to qr-send -float`
 //
@@ -40,54 +41,163 @@ import (
 	"qr-clip/internal/qrterm"
 	"qr-clip/internal/sys"
 	"qr-clip/internal/wire"
+	"qr-clip/internal/xwin"
 )
 
-func main() {
-	float := flag.Bool("float", false, "relaunch in a zellij floating pane (reads input first)")
-	maxPer := flag.Int("per", 0, "cap QR codes per screen (0 = as many as the terminal fits)")
-	fixedCols := flag.Int("cols", 0, "force QR codes per row (0 = auto)")
-	file := flag.String("file", "", "send this one file (receiver writes it to disk)")
-	dir := flag.String("dir", "", "send this directory (tarred; receiver extracts it)")
-	delay := flag.Duration("delay", 1200*time.Millisecond, "time each screen of QR codes is shown")
-	minDelay := flag.Duration("min-delay", 150*time.Millisecond, "floor for the +/- speed keys")
-	step := flag.Duration("step", 150*time.Millisecond, "+/- key increment")
-	chunk := flag.Int("chunk", wire.DefaultChunkSize, "compressed bytes per QR when the payload needs splitting")
-	only := flag.String("only", "", "resend just these data seqs (e.g. 3-9,42) from qr-recv's 'resume' line — needs the same input and -chunk")
-	tui := flag.Bool("tui", false, "force the terminal view instead of a graphical window")
-	scale := flag.Int("scale", 0, "gui: pixels per QR module (0 = auto, pick the largest that fits the whole payload)")
-	relaunchMode := flag.Int("_mode", 0, "")   // internal: payload mode for -float relaunch
-	relaunchRaw := flag.String("_raw", "", "") // internal: verbatim payload file for -float relaunch
-	flag.Parse()
+type config struct {
+	float, tui, mono      bool
+	maxPer, fixedCols     int
+	file, dir             string
+	delay, minDelay, step time.Duration
+	chunk, scale, margin  int
+	only, probe           string
+	relaunchMode          int
+	relaunchRaw           string
+}
 
-	var raw []byte
-	var src string
-	mode := *relaunchMode
+func main() {
+	var c config
+	flag.BoolVar(&c.float, "float", false, "relaunch in a zellij floating pane (reads input first)")
+	flag.IntVar(&c.maxPer, "per", 0, "cap QR codes per screen (0 = as many as fit)")
+	flag.IntVar(&c.fixedCols, "cols", 0, "force QR codes per row (0 = auto)")
+	flag.StringVar(&c.file, "file", "", "send this one file (receiver writes it to disk)")
+	flag.StringVar(&c.dir, "dir", "", "send this directory (tarred; receiver extracts it)")
+	flag.DurationVar(&c.delay, "delay", 800*time.Millisecond, "time each screen of QR codes is shown (qr-recv suggests a value for your link)")
+	flag.DurationVar(&c.minDelay, "min-delay", 150*time.Millisecond, "floor for the +/- speed keys")
+	flag.DurationVar(&c.step, "step", 100*time.Millisecond, "+/- key increment")
+	flag.IntVar(&c.chunk, "chunk", wire.DefaultChunkSize, "compressed bytes per QR when the payload needs splitting")
+	flag.StringVar(&c.only, "only", "", "resend just these data seqs (e.g. 3-9,42) from qr-recv's 'resume' line — needs the same input and -chunk")
+	flag.BoolVar(&c.tui, "tui", false, "force the terminal view instead of a graphical window")
+	flag.IntVar(&c.scale, "scale", 0, "gui: pixels per QR module (0 = auto)")
+	flag.IntVar(&c.relaunchMode, "_mode", 0, "")   // internal: payload mode for -float relaunch
+	flag.StringVar(&c.relaunchRaw, "_raw", "", "") // internal: verbatim payload file for -float relaunch
+	flag.StringVar(&c.probe, "probe", "", "write the link-test GIF to this file and exit (read it with qr-recv -probe)")
+	flag.IntVar(&c.margin, "margin", 3, "gui: percent of the window left clear on each side (raise it if edges get cut off)")
+	flag.BoolVar(&c.mono, "mono", false, "gui: black-and-white codes only (default: 3 codes stacked in red/green/blue)")
+	colour := flag.Bool("color", true, "gui: stack 3 QR codes in red/green/blue (-color=false is -mono)")
+	flag.Parse()
+	c.mono = c.mono || !*colour
+	c.margin = min(max(c.margin, 0), 25)
+
+	if c.probe != "" {
+		f, err := os.Create(c.probe)
+		if err != nil {
+			die(err)
+		}
+		if err := qrterm.WriteProbe(f); err != nil {
+			die(err)
+		}
+		if err := f.Close(); err != nil {
+			die(err)
+		}
+		fmt.Printf("wrote %s — open it on the remote at 100%% zoom, then run qr-recv -probe\n", c.probe)
+		return
+	}
 
 	// Collect paths to send as files: -dir, -file, and any positional args that
 	// exist on disk. If none, fall through to text (stdin / args / clipboard).
 	var paths []string
-	if *dir != "" {
-		paths = append(paths, *dir)
+	if c.dir != "" {
+		paths = append(paths, c.dir)
 	}
-	if *file != "" {
-		paths = append(paths, *file)
+	if c.file != "" {
+		paths = append(paths, c.file)
 	}
 	textArgs := flag.Args()
-	if *file == "" && *dir == "" && len(textArgs) > 0 && allExist(textArgs) {
+	if c.file == "" && c.dir == "" && len(textArgs) > 0 && allExist(textArgs) {
 		paths, textArgs = textArgs, nil
 	}
 
-	switch {
-	case *relaunchRaw != "":
-		b, err := os.ReadFile(*relaunchRaw)
+	gui := !c.tui && !c.float
+	var win *xwin.Window
+	if gui && launchedByDoubleClick() && len(paths) == 0 && len(textArgs) == 0 && c.relaunchRaw == "" {
+		// started from Explorer with nothing to send: ask for a drop
+		w, err := xwin.Open("qr-clip — drop files to send")
 		if err != nil {
 			die(err)
+		}
+		win = w
+		releaseConsole()
+		dropped, clip := waitForDrop(win)
+		if dropped == nil && !clip {
+			win.Close()
+			return
+		}
+		paths = dropped
+	}
+
+	for {
+		m, err := buildModel(c, paths, textArgs)
+		if err != nil {
+			if win != nil {
+				win.Close()
+			}
+			die(err)
+		}
+		if m.raw != nil { // -float: handed off to a zellij pane
+			return
+		}
+		if !gui {
+			break
+		}
+		if win == nil {
+			w, err := xwin.Open("qr-clip — sending")
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "qr-send: no graphical window ("+err.Error()+"), using the terminal")
+				runTUI(m)
+				return
+			}
+			win = w
+			releaseConsole() // the window is the UI now
+		}
+		next, err := runGUI(m, win)
+		if err != nil {
+			// the X connection died: carry on in the terminal
+			fmt.Fprintln(os.Stderr, "qr-send: graphical window lost ("+err.Error()+"), using the terminal")
+			m.layers = 0
+			runTUI(m)
+			return
+		}
+		if next == nil {
+			win.Close()
+			return
+		}
+		paths, textArgs = next, nil // files dropped on the window: send those
+	}
+	m, err := buildModel(c, paths, textArgs)
+	if err != nil {
+		die(err)
+	}
+	if m.raw == nil {
+		runTUI(m)
+	}
+}
+
+func runTUI(m model) {
+	m.layers = 0 // a terminal can't show the colour layers
+	if _, err := tea.NewProgram(m, tea.WithAltScreen()).Run(); err != nil {
+		die(err)
+	}
+}
+
+// buildModel reads the input and frames it. For -float it relaunches in zellij
+// instead and returns a model with raw set.
+func buildModel(c config, paths, textArgs []string) (model, error) {
+	var raw []byte
+	var src string
+	mode := c.relaunchMode
+
+	switch {
+	case c.relaunchRaw != "":
+		b, err := os.ReadFile(c.relaunchRaw)
+		if err != nil {
+			return model{}, err
 		}
 		raw, src = b, "payload"
 	case len(paths) > 0:
 		tarball, err := archive.PackPaths(paths)
 		if err != nil {
-			die(err)
+			return model{}, err
 		}
 		raw, mode = tarball, wire.ModeArchive
 		src = pathsLabel(paths)
@@ -95,41 +205,39 @@ func main() {
 		var err error
 		raw, src, err = input.Resolve(textArgs)
 		if err != nil {
-			die(err)
+			return model{}, err
 		}
 	}
 	if len(raw) == 0 {
-		die(fmt.Errorf("input from %s is empty", src))
+		return model{}, fmt.Errorf("input from %s is empty", src)
 	}
 
-	if *float {
+	if c.float {
 		// forward the display flags to the relaunched process
 		fwd := []string{
-			"-delay", delay.String(),
-			"-min-delay", minDelay.String(),
-			"-step", step.String(),
-			"-chunk", strconv.Itoa(*chunk),
-			"-per", strconv.Itoa(*maxPer),
-			"-cols", strconv.Itoa(*fixedCols),
+			"-delay", c.delay.String(),
+			"-min-delay", c.minDelay.String(),
+			"-step", c.step.String(),
+			"-chunk", strconv.Itoa(c.chunk),
+			"-per", strconv.Itoa(c.maxPer),
+			"-cols", strconv.Itoa(c.fixedCols),
 		}
-		if *only != "" {
-			fwd = append(fwd, "-only", *only)
+		if c.only != "" {
+			fwd = append(fwd, "-only", c.only)
 		}
 		if err := relaunchFloating(raw, mode, fwd); err != nil {
-			die(err)
+			return model{}, err
 		}
-		return
+		return model{raw: raw}, nil
 	}
 
 	comp := payload.Compress(raw)
-	if *delay < *minDelay {
-		*delay = *minDelay
-	}
+	delay := max(c.delay, c.minDelay)
 
 	// Scale the chunk size with the payload unless the user pinned -chunk: a
 	// 128-byte frame turns a 1 MB folder into ~8000 tiny codes the receiver
 	// can't keep up with. The GUI re-tunes this further to fit the screen.
-	cs := *chunk
+	cs := c.chunk
 	if cs == wire.DefaultChunkSize {
 		cs = autoChunk(len(comp))
 	}
@@ -137,26 +245,34 @@ func main() {
 	// -only: resend just the missing seqs. The seq→byte mapping depends on the
 	// chunk size, so it must match the original run — take -chunk verbatim.
 	var sel []int
-	if *only != "" {
-		if *chunk == wire.DefaultChunkSize {
-			die(fmt.Errorf("-only needs -chunk N matching the original run (see qr-recv's resume line)"))
+	if c.only != "" {
+		if c.chunk == wire.DefaultChunkSize {
+			return model{}, fmt.Errorf("-only needs -chunk N matching the original run (see qr-recv's resume line)")
 		}
-		cs = *chunk
+		cs = c.chunk
 		var err error
-		sel, err = wire.ParseRanges(*only)
+		sel, err = wire.ParseRanges(c.only)
 		if err != nil {
-			die(fmt.Errorf("-only: %w", err))
+			return model{}, fmt.Errorf("-only: %w", err)
 		}
 	}
 
 	m := model{
 		id: wire.StreamID(comp), origLen: len(raw), compLen: len(comp), src: src,
 		comp: comp, mode: mode, sel: sel,
-		maxPer: *maxPer, fixedCols: *fixedCols, cols: 1, perData: 1,
-		delay: *delay, minDelay: *minDelay, step: *step, scale: *scale,
+		maxPer: c.maxPer, fixedCols: c.fixedCols, cols: 1, perData: 1,
+		delay: delay, minDelay: c.minDelay, step: c.step, scale: c.scale,
+		margin: c.margin,
+	}
+	if !c.mono {
+		m.layers = qrterm.Layers
 	}
 	if err := m.rebuild(cs); err != nil {
-		die(err)
+		return model{}, err
+	}
+	if m.total > 400 {
+		fmt.Fprintf(os.Stderr, "qr-send: %s → %d QR frames (~%s compressed). "+
+			"This is slow over QR — expect several minutes.\n", src, m.total, humanBytes(len(comp)))
 	}
 	if sel != nil {
 		switch {
@@ -164,29 +280,14 @@ func main() {
 			fmt.Fprintln(os.Stderr, "qr-send: -only ignored — this payload is a single QR")
 			m.sel = nil
 		case m.sel == nil:
-			die(fmt.Errorf("-only: none of those seqs exist for this payload at -chunk %d "+
-				"(wrong file, or wrong -chunk)", cs))
+			return model{}, fmt.Errorf("-only: none of those seqs exist for this payload at -chunk %d "+
+				"(wrong file, or wrong -chunk)", cs)
 		default:
 			fmt.Fprintf(os.Stderr, "qr-send: resending %d seq(s) of stream %08x at chunk %d\n",
 				len(m.sel), m.id, cs)
 		}
 	}
-	if m.total > 400 {
-		fmt.Fprintf(os.Stderr, "qr-send: %s → %d QR frames (~%s compressed). "+
-			"This is slow over QR — expect several minutes and keep the receiver aimed steadily.\n",
-			src, m.total, humanBytes(len(comp)))
-	}
-
-	if !*tui && !*float {
-		if e := runGUI(m); e == nil {
-			return
-		} else {
-			fmt.Fprintln(os.Stderr, "qr-send: no graphical window ("+e.Error()+"), using the terminal")
-		}
-	}
-	if _, err := tea.NewProgram(m, tea.WithAltScreen()).Run(); err != nil {
-		die(err)
-	}
+	return m, nil
 }
 
 func die(err error) {
@@ -294,6 +395,9 @@ type model struct {
 	modules                 int    // QR width in modules (same for every frame)
 	maxPer, fixedCols       int    // 0 = auto
 	scale                   int    // gui px/module, 0 = auto
+	margin                  int    // gui: clear border, percent of the window per side
+	raw                     []byte // set when -float handed the payload off
+	layers                  int    // gui codes stacked per cell (0/1 = black and white)
 	perData, cols           int    // current layout: data cells/screen, cols
 	withHeaderCell          bool
 	fit                     int // 0 = grid fits, 1 = only a lone QR fits, 2 = nothing fits
@@ -356,6 +460,9 @@ func (m model) dataCount() int {
 	}
 	return len(m.sel)
 }
+
+// perCell is how many frames one grid cell carries.
+func (m model) perCell() int { return max(1, m.layers) }
 
 func clampPer(per, maxPer, total int) int {
 	if per < 1 {
@@ -431,6 +538,19 @@ func (m *model) relayout() {
 	}
 }
 
+// repairing reports whether the first pass is over, so screens now carry
+// fountain repair frames. A -only selection resends exactly what was asked.
+func (m model) repairing() bool { return m.sel == nil && m.cycle > 0 }
+
+// frame is the data-page slot i's QR text: the chunk on the first pass, a new
+// repair frame on every later one.
+func (m model) frame(i int) string {
+	if m.repairing() {
+		return m.st.Repair(uint32((m.cycle-1)*m.dataCount() + i))
+	}
+	return m.data[m.seqAt(i)]
+}
+
 // screen returns the QR texts for the current page and the data-page indices it
 // covers (first..last-1 over the selection; first == -1 means "header only").
 func (m model) screen() (texts []string, first, last int) {
@@ -444,7 +564,7 @@ func (m model) screen() (texts []string, first, last int) {
 		last = min(m.off+m.perData, n)
 		texts = append(texts, header)
 		for i := first; i < last; i++ {
-			texts = append(texts, m.data[m.seqAt(i)])
+			texts = append(texts, m.frame(i))
 		}
 		return texts, first, last
 	}
@@ -453,7 +573,7 @@ func (m model) screen() (texts []string, first, last int) {
 		return []string{header}, -1, -1
 	}
 	i := m.off - 1
-	return []string{m.data[m.seqAt(i)]}, i, i + 1
+	return []string{m.frame(i)}, i, i + 1
 }
 
 // advance moves to the next page, wrapping and counting cycles.
@@ -575,6 +695,8 @@ func (m model) View() string {
 	label := fmt.Sprintf("seq %d–%d", m.seqAt(first), m.seqAt(max(first, last-1)))
 	if first < 0 {
 		label = "header"
+	} else if m.repairing() {
+		label = "repair"
 	}
 	status := ""
 	if m.paused {

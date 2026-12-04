@@ -44,5 +44,8 @@ if ($userPath -notlike "*$destDir*") {
 }
 
 Write-Host ""
-Write-Host "Run qr-recv in a terminal (or bind it to a hotkey). It screenshots"
-Write-Host "every monitor, decodes the QR grid, and copies the text to the clipboard."
+Write-Host "Send: drag files or folders onto qr-send.exe."
+Write-Host "Receive: double-click qr-recv.exe once to choose a global hotkey."
+if ($target -ne "sender") {
+    Start-Process (Join-Path $destDir "qr-recv.exe") -ArgumentList "-setup"
+}

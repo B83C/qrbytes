@@ -29,7 +29,8 @@ type Collector struct {
 	haveHeader bool
 	chunkSize  int // bytes per data frame, learned from the first data frame
 	chunks     map[int][]byte
-	whole      []byte // set when a single-frame 'W' payload arrives
+	whole      []byte          // set when a single-frame 'W' payload arrives
+	solvers    map[int]*solver // per block, once repair frames arrive for it
 
 	onLock func(streamID uint32) // called once, when a stream is first latched
 }
@@ -41,14 +42,21 @@ func (c *Collector) OnLock(fn func(streamID uint32)) { c.onLock = fn }
 
 // New returns an empty Collector.
 func New() *Collector {
-	return &Collector{chunks: map[int][]byte{}}
+	return &Collector{chunks: map[int][]byte{}, solvers: map[int]*solver{}}
 }
 
 // Locked reports whether a stream has been latched.
 func (c *Collector) Locked() bool { return c.locked }
 
-// Count is the number of distinct chunks stored.
-func (c *Collector) Count() int { return len(c.chunks) }
+// Count is the number of chunks' worth of data held: those stored, plus those
+// repair frames have pinned down but not yet solved.
+func (c *Collector) Count() int {
+	n := len(c.chunks)
+	for _, s := range c.solvers {
+		n += s.rank - s.known
+	}
+	return n
+}
 
 // Has reports whether chunk seq has been received.
 func (c *Collector) Has(seq int) bool { _, ok := c.chunks[seq]; return ok }
@@ -113,7 +121,11 @@ func (c *Collector) Offer(f wire.Frame) bool {
 		buf := make([]byte, len(d.Chunk))
 		copy(buf, d.Chunk)
 		c.chunks[d.Seq] = buf
+		c.learned(d.Seq)
 		return true
+
+	case f.R != nil:
+		return c.offerRepair(f.R)
 	}
 	return false
 }

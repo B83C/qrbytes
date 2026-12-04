@@ -158,11 +158,12 @@ func (s Stream) Data(seq int) string {
 // ErrNotFrame is returned when text is not a qr-clip frame.
 var ErrNotFrame = errors.New("wire: not a qr-clip frame")
 
-// Frame is a decoded frame; exactly one of H/D/W is non-nil.
+// Frame is a decoded frame; exactly one of H/D/W/R is non-nil.
 type Frame struct {
 	H *Header
 	D *Data
 	W *Whole
+	R *Repair
 }
 
 // Decode parses base64 QR text into a Frame.
@@ -178,6 +179,13 @@ func Decode(text string) (Frame, error) {
 			OrigLen:  int(binary.BigEndian.Uint32(raw[5:])),
 			Mode:     int(binary.BigEndian.Uint32(raw[9:])),
 			Comp:     raw[wholeHdr:],
+		}}, nil
+	case kindRepair:
+		return Frame{R: &Repair{
+			StreamID:    binary.BigEndian.Uint32(raw[1:]),
+			ID:          binary.BigEndian.Uint32(raw[5:]),
+			TotalChunks: int(binary.BigEndian.Uint32(raw[9:])),
+			Data:        raw[dataHdr:],
 		}}, nil
 	case kindHeader:
 		if len(raw) < headerFixed {

@@ -2,6 +2,9 @@ package collector
 
 import (
 	"crypto/rand"
+	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"qr-clip/internal/payload"
@@ -83,4 +86,15 @@ func mustDecode(t *testing.T, frame string) wire.Frame {
 		t.Fatal(err)
 	}
 	return f
+}
+
+func TestStateDirUsesTemporaryDirectory(t *testing.T) {
+	dir, err := StateDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(os.TempDir(), fmt.Sprintf("qr-clip-%d", os.Getuid()))
+	if dir != want {
+		t.Fatalf("StateDir = %q, want %q", dir, want)
+	}
 }

@@ -7,15 +7,19 @@
 package qrterm
 
 import (
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
+	"runtime"
 	"strings"
+	"sync"
 
 	"github.com/makiuchi-d/gozxing"
 	multiqr "github.com/makiuchi-d/gozxing/multi/qrcode"
 	qrdec "github.com/makiuchi-d/gozxing/qrcode"
 	qrgen "github.com/skip2/go-qrcode"
+	xdraw "golang.org/x/image/draw"
 )
 
 const (
@@ -30,7 +34,57 @@ type grid struct {
 	at func(x, y int) bool
 }
 
+// Encoding a large QR takes long enough to stall the sender's keyboard, and
+// the same frames come round every cycle, so keep them.
+const cacheMax = 1024
+
+var (
+	cacheMu sync.Mutex
+	cache   = map[string]grid{}
+)
+
 func encode(text string) (grid, error) {
+	cacheMu.Lock()
+	g, ok := cache[text]
+	cacheMu.Unlock()
+	if ok {
+		return g, nil
+	}
+	g, err := encodeNew(text)
+	if err == nil {
+		cacheMu.Lock()
+		if len(cache) >= cacheMax {
+			clear(cache)
+		}
+		cache[text] = g
+		cacheMu.Unlock()
+	}
+	return g, err
+}
+
+// Prime encodes texts ahead of time so rendering them later is quick.
+func Prime(texts []string) { encodeAll(texts) }
+
+// encodeAll encodes texts across all cores.
+func encodeAll(texts []string) ([]grid, error) {
+	gs := make([]grid, len(texts))
+	errs := make([]error, len(texts))
+	slots := make(chan struct{}, runtime.NumCPU())
+	var wg sync.WaitGroup
+	for i, t := range texts {
+		wg.Add(1)
+		slots <- struct{}{}
+		go func() {
+			defer wg.Done()
+			gs[i], errs[i] = encode(t)
+			<-slots
+		}()
+	}
+	wg.Wait()
+	return gs, errors.Join(errs...)
+}
+
+func encodeNew(text string) (grid, error) {
 	q, err := qrgen.New(text, qrgen.Low)
 	if err != nil {
 		return grid{}, err
@@ -183,17 +237,13 @@ func GridImage(texts []string, cols, scale int) (*image.RGBA, error) {
 	if scale < 1 {
 		scale = 1
 	}
-	gs := make([]grid, len(texts))
+	gs, err := encodeAll(texts)
+	if err != nil {
+		return nil, err
+	}
 	maxN := 0
-	for i, t := range texts {
-		g, err := encode(t)
-		if err != nil {
-			return nil, err
-		}
-		gs[i] = g
-		if g.n > maxN {
-			maxN = g.n
-		}
+	for _, g := range gs {
+		maxN = max(maxN, g.n)
 	}
 	rows := (len(gs) + cols - 1) / cols
 	cell := maxN * scale
@@ -226,11 +276,6 @@ func GridImage(texts []string, cols, scale int) (*image.RGBA, error) {
 	return img, nil
 }
 
-var (
-	multiReader  = multiqr.NewQRCodeMultiReader()
-	singleReader = qrdec.NewQRCodeReader()
-)
-
 // ISO-8859-1 so every QR byte comes back as one rune 0-255 (frames carry raw
 // binary, not text). TRY_HARDER added only on the slow pass.
 func decodeHints(hard bool) map[gozxing.DecodeHintType]interface{} {
@@ -250,31 +295,113 @@ func decodeHints(hard bool) map[gozxing.DecodeHintType]interface{} {
 // better at one large, centred code — the whole-payload case) and merges the
 // results, so a lone clipboard QR that the multi reader misses still decodes.
 func DecodeAll(img image.Image, hard bool) []string {
+	return textsOf(find(toRGBA(img), 1, hard))
+}
+
+// ladder is the resample factors DecodeLevel tries, in order. gozxing's QR
+// sampler is fragile when the screenshot isn't an integer multiple of the
+// sender's pixel grid (remote desktop "fit to window", HiDPI scaling): a big
+// code can fail at 0.9x or 1.1x and decode fine after a resample. No single
+// factor wins everywhere, so escalate through several.
+var ladder = []float64{2, 1.5, 0.75, 3, 1.25, 2.5, 0.5}
+
+// Levels is the number of distinct DecodeLevel passes (level 0 = as captured).
+func Levels() int { return len(ladder) + 1 }
+
+// DecodeLevel is DecodeAll for escalation: level 0 is the plain pass, level n>0
+// resamples the screenshot by ladder[n-1] first. Callers escalate when the
+// plain pass stops yielding new codes.
+func DecodeLevel(img image.Image, level int) []string {
+	return textsOf(findLevel(toRGBA(img), level))
+}
+
+func textsOf(found []located) []string {
+	var out []string
+	for _, f := range found {
+		out = append(out, f.text)
+	}
+	return out
+}
+
+func findLevel(m *image.RGBA, level int) []located {
+	if level <= 0 || level > len(ladder) {
+		return find(m, 1, level > 0)
+	}
+	return find(m, ladder[level-1], true)
+}
+
+// find searches the whole image, resampled by f, splitting colour channels.
+func find(m *image.RGBA, f float64, hard bool) []located {
+	if !hasColour(m) {
+		return decodeBitmap(m, f, hard)
+	}
+	var res [Layers][]located
+	var wg sync.WaitGroup
+	for k := range res {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			res[k] = decodeBitmap(channel(m, k), f, hard)
+		}()
+	}
+	wg.Wait()
+	seen := map[string]bool{}
+	var out []located
+	for _, r := range res {
+		for _, l := range r {
+			if !seen[l.text] {
+				seen[l.text] = true
+				out = append(out, l)
+			}
+		}
+	}
+	return out
+}
+
+func decodeBitmap(img image.Image, f float64, hard bool) []located {
+	if f != 1 {
+		b := img.Bounds()
+		w, h := int(float64(b.Dx())*f), int(float64(b.Dy())*f)
+		if w < 64 || h < 64 {
+			return nil
+		}
+		g := image.NewGray(image.Rect(0, 0, w, h))
+		xdraw.CatmullRom.Scale(g, g.Bounds(), img, b, xdraw.Src, nil)
+		img = g
+	}
+	// readers per call: channels are decoded concurrently
+	multiReader := multiqr.NewQRCodeMultiReader()
+	singleReader := qrdec.NewQRCodeReader()
 	bmp, err := gozxing.NewBinaryBitmapFromImage(img)
 	if err != nil {
 		return nil
 	}
 
 	seen := map[string]bool{}
-	var out []string
-	add := func(s string) {
-		r := latin1Raw(s)
+	var out []located
+	add := func(res *gozxing.Result) {
+		r := latin1Raw(res.GetText())
 		if !seen[r] {
 			seen[r] = true
-			out = append(out, r)
+			out = append(out, located{r, spotOf(res, f)})
 		}
 	}
 
 	if results, err := multiReader.DecodeMultiple(bmp, decodeHints(hard)); err == nil {
 		for _, r := range results {
-			add(r.GetText())
+			add(r)
 		}
 	}
-	// single reader: try the plain pass and, if nothing, the TRY_HARDER pass
+	// the single reader catches a lone large code the multi reader misses. Skip
+	// it once codes were found: on a grid it only fails, slowly.
+	if len(out) > 0 {
+		return out
+	}
+	// plain pass and, if nothing, the TRY_HARDER pass
 	if r, err := singleReader.Decode(bmp, decodeHints(false)); err == nil {
-		add(r.GetText())
+		add(r)
 	} else if r, err := singleReader.Decode(bmp, decodeHints(true)); err == nil {
-		add(r.GetText())
+		add(r)
 	}
 	return out
 }

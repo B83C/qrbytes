@@ -143,9 +143,20 @@ the chunk size — see [Resuming a partial transfer](#resuming-a-partial-transfe
 | screenshot  | `grim` per output            | Win32 BitBlt per display |
 | clipboard   | `wl-copy` / `wl-paste`       | native            |
 | `-float`    | zellij floating pane         | n/a (error)       |
+| sender window | X11 / Xwayland             | native Win32       |
+| drag & drop | onto the `qr-send` launcher (`install.sh` adds one) | onto `qr-send.exe` or its window |
+| hotkey      | your compositor's config     | `qr-recv.exe` setup window |
 
-The sender's grid auto-fits the terminal on any OS. On Windows run `qr-send`
-in Windows Terminal; it needs no external tools.
+### Windows
+
+- **Send:** drag files or folders onto `qr-send.exe` (or a shortcut to it).
+  Double-clicking it opens a window you can drop onto, or press **V** to send
+  the clipboard. Dropping more files on the sending window switches to them.
+- **Receive:** double-click `qr-recv.exe` once. Press a key combination in the
+  box (default Ctrl+Alt+Q), keep *Start with Windows* ticked, and Save. A
+  small background listener then starts a scan in its own console window on
+  each press. *Remove hotkey* undoes it. `qr-recv -setup` opens the same
+  window from a terminal.
 
 ## Building
 
@@ -223,10 +234,12 @@ empty sends everything again.
 | `-file PATH` | | send one file |
 | `-dir PATH` | | send a whole directory (tar; the receiver extracts it) |
 | `-tui` | | force the terminal half-block view (default is a graphical window) |
+| `-margin N` | 3 | graphical window: percent left clear on each side; raise it if edges get cut off |
 | `-scale N` | auto | window px per QR module — auto picks the largest at which the whole grid fits |
 | `-chunk N` | auto | compressed bytes per QR when splitting — auto grows with payload size (up to ~2.9 KB) so a big folder is hundreds of frames, not thousands |
 | `-only 3-9,42` | | resend just those data seqs — pair with `-chunk N` from `qr-recv`'s resume line |
-| `-delay D` | 1.2s | time each screen is shown (only when cycling) |
+| `-delay D` | 800ms | time each screen is shown (only when cycling) |
+| `-mono` | | black-and-white codes (default: colour, 3 codes per cell) |
 | `-min-delay` / `-step` | 150ms | bounds for the `+`/`-` keys |
 | `-per N` / `-cols N` | auto | cap codes per screen / force column count |
 | `-float` | | relaunch in a zellij floating pane, terminal view (helix uses this) |
@@ -246,13 +259,15 @@ only those codes, so the receiver — which keeps what it already has — fills
 the gaps without replaying the whole stream.
 
 If `qr-send` is already running, don't restart it: press **`p`** to read the
-clipboard and apply it as `-only` in one step, or **`o`** for the inline
-editor. So the round-trip is: **Copy ranges** on the receiver's toast → **`p`**
+clipboard and apply it as `-only` in one step, or **`o`** to open a
+standard text entry dialog (requires `zenity`). So the round-trip is: **Copy ranges** on the receiver's toast → **`p`**
 on the sender.
 
 `qr-recv` also **remembers progress across restarts** — the received chunks
-are saved under `~/.local/state/qr-clip/<streamID>.qrc` (`$XDG_STATE_HOME` if
-set). If it's killed, dismissed, or you press the keybind again, a run
+are saved under the system temporary directory, e.g.
+`/tmp/qr-clip-<uid>/<streamID>.qrc` on Linux (`$TMPDIR` if set). Temporary
+files may be removed by the system, including on reboot. If it's killed,
+dismissed, or you press the keybind again, a run
 against the *same* payload picks up where it left off. State files older than
 two weeks are pruned; a mismatched chunk size just starts fresh.
 
@@ -292,6 +307,35 @@ names, default all), `-out DIR` (where files/dirs extract, default `.`),
 `-bar` (extra thin progress line on screen).
 Durations take `8s`, `500ms`, or a bare number of seconds.
 
+## Colour and pacing
+
+The graphical sender stacks three QR codes in the red, green and blue
+channels of each cell by default: 3x the data per screen. `qr-recv` detects it
+by itself. If a heavily compressed link blurs the colours (check with the link
+probe), use `qr-send -mono`.
+
+The sender sizes the codes and grid to fill its window and regrids if the
+window changes. It cannot see what the receiver gets, so the time per screen
+(`-delay`, 800 ms) is the one setting to tune: when a transfer finishes,
+`qr-recv` reports the average speed and, if the pace was off, says whether to
+speed the sender up (`+`) or slow it down (`-`).
+
+## Lost frames
+
+The first pass sends every chunk once. After that `qr-send` shows endless
+*repair* frames (fountain coding): each is the XOR of a random half of a block
+of up to 256 chunks. The receiver finishes once it holds about as many frames
+as there are chunks, plus a couple per block, whichever ones were lost. So
+there is nothing to resend or wait for; if the receiver reports gaps, just
+leave the sender running. `-only` still resends exact chunks if you ask.
+
+## Link probe
+
+To see what a remote-desktop link (VNC, RDP) preserves, run
+`qr-send -probe probe.gif` on the remote, open the GIF in a browser at 100%
+zoom, then run `qr-recv -probe` locally in a terminal. It reports how often
+plain and RGB-layered codes were readable at 2, 3 and 4 px per module.
+
 ## Self-test
 
 ```bash
@@ -317,12 +361,15 @@ internal/sys         clipboard read/write, per OS
 internal/notify      transient progress notification + dismiss-to-cancel (D-Bus, Linux)
 internal/singleton   one-qr-recv-at-a-time pidfile lock (Linux)
 internal/collector   … + resume-across-restarts state file (~/.local/state/qr-clip)
-internal/xwin        X11 fullscreen QR window + thin progress bar (Linux)
+internal/xwin        fullscreen QR window: X11 (Linux) / Win32 (Windows), + thin progress bar
+internal/winapi      raw Win32 calls: windows, drag & drop, hotkey, console, DPI
 scripts/selftest.sh  live end-to-end test (Linux)
 dist/*               committed prebuilt binaries (rebuild: make dist)
 ```
 
 ## Limits
 
-zstd + 128 B/frame. A few KB of text is a handful of frames and one or two
-cycles. Good for keys, URLs, snippets, configs — not large files.
+Throughput is bounded by the screen, the remote-desktop link and the
+capture rate: tens of KB/s is typical (a simulated Windows-to-Windows run
+moved 325 KB in 5 s). Fine for configs, source trees and documents; slow for
+anything in the hundreds of MB.

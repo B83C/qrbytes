@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"image"
 	"image/color"
@@ -19,22 +20,6 @@ import (
 	"qr-clip/internal/wire"
 	"qr-clip/internal/xwin"
 )
-
-// delWord drops the trailing run of digits/'-' plus any trailing separators,
-// like readline's Ctrl-W over a "3-9,42" list.
-func delWord(s string) string {
-	s = strings.TrimRight(s, " ,")
-	i := len(s)
-	for i > 0 {
-		c := s[i-1]
-		if (c >= '0' && c <= '9') || c == '-' {
-			i--
-			continue
-		}
-		break
-	}
-	return strings.TrimRight(s[:i], " ,")
-}
 
 // sanitizeRanges pulls a seq-range list out of pasted text. If the paste
 // contains "-only", takes what follows it; otherwise the whole string. Then
@@ -55,20 +40,17 @@ func sanitizeRanges(s string) string {
 	return strings.TrimSpace(b.String())
 }
 
-// runGUI shows the QR in a full-screen borderless window. A whole-payload code
-// is shown static; a chunk grid cycles whatever doesn't fit at once. Returns an
-// error only if no window opens.
-func runGUI(m model) error {
-	win, err := xwin.Open("qr-clip — sending")
-	if err != nil {
-		return err
-	}
-	defer win.Close()
+// runGUI shows the QR codes in win. A whole-payload code is shown static; a
+// chunk grid cycles whatever doesn't fit at once. It returns the paths of
+// files dropped on the window (to send next), nil when the user quits, or an
+// error if the window's connection died.
+func runGUI(m model, win *xwin.Window) ([]string, error) {
 
+	// The window manager sizes the window to fullscreen only after it is
+	// mapped; laying out for the size we asked for can push the bottom row off.
+	time.Sleep(settleTime)
 	W, H := win.Size()
-	// usable area: leave a margin so the QR isn't jammed against the screen
-	// edge (and room for the caption strip + position jitter).
-	aw, ah := W*93/100, H*90/100
+	aw, ah := usable(W, H, m.margin)
 
 	// Rechunk so the whole payload fits one screen with big, area-efficient
 	// codes: aim for a modest cell count, then let a decent scale fit them.
@@ -97,8 +79,10 @@ func runGUI(m model) error {
 		}
 	}
 
-	// "only" editor state (declared here so redraw can show the prompt)
-	editing := false
+	// Only one GTK entry dialog may be open at a time.
+	dialogCtx, cancelDialog := context.WithCancel(context.Background())
+	defer cancelDialog()
+	var dialog <-chan rangeDialogResult
 	editBuf := ""
 	var flash string // transient status message
 	var flashAt time.Time
@@ -116,7 +100,7 @@ func runGUI(m model) error {
 			cols = m.fixedCols
 		}
 		m.cols = cols
-		m.perData = clampPer(cols*rows-1, m.maxPer, m.dataCount())
+		m.perData = clampPer(cols*rows*m.perCell()-1, m.maxPer, m.dataCount())
 		if m.off >= m.dataCount() {
 			m.off = 0
 		}
@@ -124,17 +108,21 @@ func runGUI(m model) error {
 	}
 	layout()
 
+	shift := 0 // screens shown so far; rotates where each code is drawn
 	redraw := func() {
 		texts, first, last := m.screen()
-		if allFit && len(texts) > 2 {
-			// everything is on screen every frame — rotate the code order so a
-			// decoder that missed a few last grab groups them differently now.
-			// (Column count is fixed so the grid never overflows.)
-			k := m.cycle % (len(texts) - 1)
-			texts = append([]string{texts[0]},
-				append(append([]string{}, texts[1+k:]...), texts[1:1+k]...)...)
+		// Rotate every code, header included, through the positions and colour
+		// layers: a spot the receiver can't read (a toast or remote toolbar on
+		// top, a smudged corner) must not hide the same frame every time.
+		if len(texts) > 1 {
+			k := shift % len(texts)
+			texts = append(append([]string{}, texts[k:]...), texts[:k]...)
 		}
-		grid, err := qrterm.GridImage(texts, m.cols, scale)
+		render := qrterm.GridImage
+		if m.perCell() > 1 && m.whole == "" {
+			render = qrterm.ColourGridImage
+		}
+		grid, err := render(texts, m.cols, scale)
 		if err != nil {
 			return
 		}
@@ -143,22 +131,33 @@ func runGUI(m model) error {
 			status += "   ‹ " + flash + " ›"
 		}
 		switch {
-		case editing:
-			status += fmt.Sprintf("   only seqs: %s_   ([v]paste ^U clear ^W del-word · Enter apply · Esc cancel · empty = all)", editBuf)
 		case m.whole == "":
 			seqLo, seqHi := m.seqAt(first), m.seqAt(max(first, last-1))
 			sub := ""
 			if m.sel != nil {
 				sub = fmt.Sprintf(" (resend %d)", len(m.sel))
 			}
-			status += fmt.Sprintf("   seq %d-%d / %d%s   cycle %d   %v/frame   chunk %d  scale %d   [Q]uit [o]nly [p]aste [space]pause [+/-]speed [ ][ ]chunk [<>]scale",
-				seqLo, seqHi, m.total, sub, m.cycle, m.delay.Round(time.Millisecond), m.st.ChunkSize(), scale)
+			what := fmt.Sprintf("seq %d-%d", seqLo, seqHi)
+			if m.repairing() {
+				what = "repair"
+			}
+			status += fmt.Sprintf("   %s / %d%s   cycle %d   %v/frame   chunk %d  scale %d   [Q]uit [o]nly [p]aste [space]pause [+/-]speed [ ][ ]chunk [<>]scale",
+				what, m.total, sub, m.cycle, m.delay.Round(time.Millisecond), m.st.ChunkSize(), scale)
 		default:
 			status += "   whole payload — one screenshot   [Q]uit"
 		}
-		// small per-frame jitter helps gozxing pick up codes it missed
-		jx, jy := (m.cycle*7)%9, (m.cycle*5)%7
-		win.Blit(withCaption(grid, status, jx, jy))
+		win.Blit(withCaption(grid, status))
+		// encode the following screen now, off the UI loop
+		following := m
+		if allFit {
+			following.cycle++
+		} else {
+			following.advance()
+		}
+		go func() {
+			texts, _, _ := following.screen()
+			qrterm.Prime(texts)
+		}()
 	}
 	redraw()
 
@@ -192,10 +191,15 @@ func runGUI(m model) error {
 	signal.Notify(sigc, os.Interrupt, syscall.SIGTERM)
 	defer signal.Stop(sigc)
 
+	dirty := false // a key changed something; redraw once input is drained
 	for {
+		if dirty && len(win.Events()) == 0 {
+			dirty = false
+			redraw()
+		}
 		select {
 		case <-sigc:
-			return nil
+			return nil, nil
 		case <-warm.C:
 			if time.Now().After(warmEnd) {
 				warm.Stop()
@@ -206,40 +210,25 @@ func runGUI(m model) error {
 			case xwin.Close:
 				// nil = user quit; non-nil = the X connection died, so the
 				// caller drops to the terminal renderer.
-				return win.Err()
+				return nil, win.Err()
+			case xwin.Drop:
+				return e.Paths, nil
 			case xwin.Resize:
+				if w, h := win.Size(); w != W || h != H {
+					// the chunk size is already in use by the receiver, so
+					// only the scale and grid may change
+					W, H = w, h
+					aw, ah = usable(W, H, m.margin)
+					scale = max(1, min(scale, fitScale(m.modules, aw, ah)))
+					layout()
+					dirty = true
+				}
 				win.Repaint()
 			case xwin.Key:
-				if editing {
-					switch e.Rune {
-					case 0x1b: // cancel
-						editing, editBuf = false, ""
-					case '\n': // apply
-						editing = false
-						applyOnly()
-					case 0x08, 0x7f: // backspace / delete
-						if editBuf != "" {
-							editBuf = editBuf[:len(editBuf)-1]
-						}
-					case 0x15: // Ctrl-U — clear the buffer
-						editBuf = ""
-					case 0x17: // Ctrl-W — delete the last token
-						editBuf = delWord(editBuf)
-					case 'v', 'V', 0x16: // v or Ctrl-V — paste clipboard
-						if b, err := sys.Paste(); err == nil {
-							editBuf += sanitizeRanges(string(b))
-						}
-					default:
-						if (e.Rune >= '0' && e.Rune <= '9') || e.Rune == '-' || e.Rune == ',' || e.Rune == ' ' {
-							editBuf += string(e.Rune)
-						}
-					}
-					redraw()
-					break
-				}
+
 				switch e.Rune {
 				case 'Q', 0x1b:
-					return nil
+					return nil, nil
 				case ' ':
 					paused = !paused
 				case '+', '=':
@@ -252,34 +241,34 @@ func runGUI(m model) error {
 					tick.Reset(m.delay)
 				case 'r', 'R':
 					m.off, m.cycle = 0, 0
-					redraw()
-				case 'o', 'O': // edit the "only" seq list
-					if m.whole == "" {
-						editing = true
+					dirty = true
+				case 'o', 'O':
+					if m.whole == "" && dialog == nil {
+						initial := ""
 						if m.sel != nil {
-							editBuf = wire.FormatRanges(m.sel)
-						} else {
-							editBuf = ""
+							initial = wire.FormatRanges(m.sel)
 						}
-						say("editing resend list")
-						redraw()
+						results := make(chan rangeDialogResult, 1)
+						dialog = results
+						go func() { results <- rangeDialog(dialogCtx, initial) }()
 					}
+
 				case 'p', 'P', 0x16: // paste clipboard, apply as -only immediately
 					if m.whole != "" {
 						say("payload is a single QR — nothing to select")
-						redraw()
+						dirty = true
 						break
 					}
 					b, err := sys.Paste()
 					if err != nil {
 						say("clipboard read failed: " + err.Error())
-						redraw()
+						dirty = true
 						break
 					}
 					raw := sanitizeRanges(string(b))
 					if _, perr := wire.ParseRanges(raw); perr != nil || raw == "" {
 						say(fmt.Sprintf("clipboard has no seq list: %.24q", strings.TrimSpace(string(b))))
-						redraw()
+						dirty = true
 						break
 					}
 					editBuf = raw
@@ -290,7 +279,7 @@ func runGUI(m model) error {
 					} else {
 						say(fmt.Sprintf("resending %d: %s", len(m.sel), wire.FormatRanges(m.sel)))
 					}
-					redraw()
+					dirty = true
 				case '[', ']': // chunk size ∓ (not while resuming a fixed selection)
 					if m.whole == "" && m.sel == nil {
 						cs := m.st.ChunkSize()
@@ -309,7 +298,7 @@ func runGUI(m model) error {
 						if m.rebuild(cs) == nil {
 							layout()
 							say(fmt.Sprintf("chunk %d", m.st.ChunkSize()))
-							redraw()
+							dirty = true
 						}
 					}
 				case '<', ',': // scale down
@@ -317,23 +306,47 @@ func runGUI(m model) error {
 						scale--
 						layout()
 						say(fmt.Sprintf("scale %d", scale))
-						redraw()
+						dirty = true
 					}
 				case '>', '.': // scale up
 					if m.modules*(scale+1) <= aw && m.modules*(scale+1) <= ah {
 						scale++
 						layout()
 						say(fmt.Sprintf("scale %d", scale))
-						redraw()
+						dirty = true
 					}
 				}
 			}
+		case result := <-dialog:
+			dialog = nil
+			if result.err != nil {
+				say(result.err.Error())
+			} else if !result.cancelled {
+				raw := strings.TrimSpace(result.value)
+				if raw != "" && raw != "all" && raw != "*" {
+					if _, err := wire.ParseRanges(raw); err != nil || raw == "" {
+						say("invalid range list")
+						redraw()
+						continue
+					}
+				}
+				editBuf = raw
+				applyOnly()
+				editBuf = ""
+				if m.sel == nil {
+					say(fmt.Sprintf("resending all %d", m.total))
+				} else {
+					say(fmt.Sprintf("resending %d: %s", len(m.sel), wire.FormatRanges(m.sel)))
+				}
+			}
+			redraw()
 		case <-tick.C:
-			if paused || static || editing {
+			if paused || static || dialog != nil {
 				continue
 			}
+			shift++
 			if allFit {
-				m.cycle++ // just re-shuffle; every code is already shown
+				m.cycle++
 			} else {
 				m.advance()
 			}
@@ -388,7 +401,7 @@ func fitDense(m *model, aw, ah, forceScale int) int {
 				continue
 			}
 			cols, rows := qrterm.GridFitPx(m.modules, s, aw, ah)
-			if cols*rows >= m.dataCount()+1 {
+			if cols*rows*m.perCell() >= m.dataCount()+1 {
 				lo = cs // fits — try bigger chunks (fewer codes)
 			} else {
 				hi = cs - 1
@@ -396,49 +409,60 @@ func fitDense(m *model, aw, ah, forceScale int) int {
 		}
 		m.rebuild(lo)
 		cols, rows := qrterm.GridFitPx(m.modules, s, aw, ah)
-		if m.modules*s <= aw && m.modules*s <= ah && cols*rows >= m.dataCount()+1 {
+		if m.modules*s <= aw && m.modules*s <= ah && cols*rows*m.perCell() >= m.dataCount()+1 {
 			return s // largest scale that fits everything on one screen
 		}
 	}
 
-	// Doesn't fit one screen → will cycle. Choose the chunk size that minimises
-	// the number of *screens* to show (total frames ÷ codes per screen), not
-	// just the number of frames — a huge chunk means one giant code per screen
-	// and the cycle takes forever. Try the scannable scales, pick the best.
-	bestChunk, bestScale, bestScreens := wire.DefaultChunkSize, 4, 1<<30
-	for s := 8; s >= 3; s-- {
-		lo, hi := 64, wire.WholeMax
-		for lo < hi {
-			cs := (lo + hi + 1) / 2
-			m.rebuild(cs)
-			cols, rows := qrterm.GridFitPx(m.modules, s, aw, ah)
-			if m.modules*s <= aw && m.modules*s <= ah && cols*rows >= 2 {
-				lo = cs
-			} else {
-				hi = cs - 1
+	// Doesn't fit one screen → it will cycle, so carry as many bytes per
+	// screen as possible. Several mid-sized codes usually tile the screen far
+	// better than a few of the largest, so try every QR version at each scale.
+	bestChunk, bestScale, best := wire.DefaultChunkSize, 4, 0
+	top, bottom := 8, 3
+	if forceScale > 0 {
+		top, bottom = forceScale, forceScale
+	}
+	for s := top; s >= bottom; s-- {
+		for _, capacity := range qrCapacity {
+			m.rebuild(capacity - frameOverhead)
+			if m.modules*s > aw || m.modules*s > ah {
+				break // versions only grow from here
 			}
-		}
-		m.rebuild(lo)
-		cols, rows := qrterm.GridFitPx(m.modules, s, aw, ah)
-		per := cols*rows - 1 // one cell is the header
-		if per < 1 || m.modules*s > aw || m.modules*s > ah {
-			continue
-		}
-		screens := (m.dataCount() + per - 1) / per
-		if screens < bestScreens {
-			bestChunk, bestScale, bestScreens = lo, s, screens
+			cols, rows := qrterm.GridFitPx(m.modules, s, aw, ah)
+			per := cols*rows*m.perCell() - 1 // one frame is the header
+			if got := per * m.st.ChunkSize(); got > best {
+				bestChunk, bestScale, best = m.st.ChunkSize(), s, got
+			}
 		}
 	}
 	m.rebuild(bestChunk)
 	return bestScale
 }
 
-// withCaption returns grid with an 18px caption strip on top and the grid
-// offset by (jx,jy) px inside a small margin.
-func withCaption(grid *image.RGBA, s string, jx, jy int) *image.RGBA {
-	const strip, margin = 18, 10
+const frameOverhead = 13 // wire bytes per data frame besides the chunk
+
+// qrCapacity is the byte capacity of QR versions 5-40 at EC level L.
+var qrCapacity = []int{106, 134, 154, 192, 230, 271, 321, 367, 425, 458, 520, 586,
+	644, 718, 792, 858, 929, 1003, 1091, 1171, 1273, 1367, 1465, 1528, 1628,
+	1732, 1840, 1952, 2068, 2188, 2303, 2431, 2563, 2699, 2809, 2953}
+
+const captionH = 18
+
+const settleTime = 400 * time.Millisecond
+
+// usable is the area the codes may take in a w×h window: margin percent (at
+// least 16px) stays clear on every side, as remote-desktop viewers and window
+// managers often clip the edges, and the caption needs its strip.
+func usable(w, h, margin int) (aw, ah int) {
+	mx := max(16, w*margin/100)
+	my := max(16, h*margin/100)
+	return max(1, w-2*mx), max(1, h-2*my-captionH)
+}
+
+// withCaption returns grid with a caption strip on top.
+func withCaption(grid *image.RGBA, s string) *image.RGBA {
 	gw, gh := grid.Rect.Dx(), grid.Rect.Dy()
-	out := image.NewRGBA(image.Rect(0, 0, gw+margin, gh+strip+margin))
+	out := image.NewRGBA(image.Rect(0, 0, gw, gh+captionH))
 	for i := range out.Pix {
 		out.Pix[i] = 0xff
 	}
@@ -450,9 +474,7 @@ func withCaption(grid *image.RGBA, s string, jx, jy int) *image.RGBA {
 	}
 	d.DrawString(s)
 	for y := 0; y < gh; y++ {
-		dy := y + strip + jy
-		copy(out.Pix[dy*out.Stride+jx*4:dy*out.Stride+jx*4+gw*4],
-			grid.Pix[y*grid.Stride:y*grid.Stride+gw*4])
+		copy(out.Pix[(y+captionH)*out.Stride:], grid.Pix[y*grid.Stride:y*grid.Stride+gw*4])
 	}
 	return out
 }
